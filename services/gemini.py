@@ -1,5 +1,7 @@
 import os
 import math
+import json
+import traceback
 
 from dotenv import load_dotenv
 from fastapi import HTTPException
@@ -30,18 +32,16 @@ def _round_half(value: float) -> float:
 async def predict_scores(review_text: str) -> AIScores:
     """Use Gemini 2.0 Flash to predict review scores from text."""
     try:
-        response = client.models.generate_content(
-            model="gemini-2.0-flash",
+        response = await client.aio.models.generate_content(
+            model="gemini-1.5-flash",
             contents=review_text,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
                 response_mime_type="application/json",
                 response_schema=AIScores,
-                http_options=types.HttpOptions(timeout=15_000),
             ),
         )
 
-        import json
         raw = json.loads(response.text)
 
         scores = AIScores(
@@ -56,4 +56,7 @@ async def predict_scores(review_text: str) -> AIScores:
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="AI prediction unavailable") from exc
+        print(f"[GEMINI ERROR] {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        raise HTTPException(status_code=503, detail=f"AI prediction unavailable: {type(exc).__name__}") from exc
+
