@@ -20,7 +20,9 @@ SYSTEM_PROMPT = (
     "You are a film critic AI. Analyze this movie review and predict scores "
     "(0-10, use 0.5 increments) for: emotion (emotional engagement), "
     "pacing (rhythm quality), acting (performance quality), "
-    "cinematography (visual quality), soundtrack (audio/music quality)."
+    "cinematography (visual quality), soundtrack (audio/music quality).\n"
+    "Additionally, provide a short 'recommendation' (1-2 sentences in Traditional Chinese) "
+    "evaluating the movie's commercial appeal and artistic cinematic vibe."
 )
 
 
@@ -50,6 +52,7 @@ async def predict_scores(review_text: str) -> AIScores:
             acting=_round_half(raw["acting"]),
             cinematography=_round_half(raw["cinematography"]),
             soundtrack=_round_half(raw["soundtrack"]),
+            recommendation=raw.get("recommendation"),
         )
         return scores
 

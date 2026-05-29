@@ -18,6 +18,8 @@ class MovieSearchResult(BaseModel):
     release_date: Optional[str] = None
     overview: Optional[str] = None
     genre_ids: list[int] = []
+    backdrops: list[str] = []
+    cast: list[dict] = []
 
 
 class GenreOut(BaseModel):
@@ -34,6 +36,8 @@ class MovieDetail(BaseModel):
     overview: Optional[str] = None
     runtime: Optional[int] = None
     genres: list[GenreOut] = []
+    backdrops: list[str] = []
+    cast: list[dict] = []
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +57,9 @@ class ReviewCreate(BaseModel):
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
     watch_dates: list[str] = []
+    cast_info: list[dict] = []
+    ai_recommendation: Optional[str] = None
+    custom_backdrop_url: Optional[str] = None
 
 
 class ReviewUpdate(BaseModel):
@@ -66,6 +73,8 @@ class ReviewUpdate(BaseModel):
     acting: Optional[float] = Field(None, ge=0, le=10)
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
+    ai_recommendation: Optional[str] = None
+    custom_backdrop_url: Optional[str] = None
 
 
 class MovieInReview(BaseModel):
@@ -99,6 +108,9 @@ class ReviewResponse(BaseModel):
     is_deleted: bool = False
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    cast_info: list[dict] = []
+    ai_recommendation: Optional[str] = None
+    custom_backdrop_url: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +131,7 @@ class AIScores(BaseModel):
     acting: float = Field(..., ge=0, le=10)
     cinematography: float = Field(..., ge=0, le=10)
     soundtrack: float = Field(..., ge=0, le=10)
+    recommendation: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------

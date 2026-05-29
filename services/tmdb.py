@@ -62,7 +62,7 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.get(
             f"{TMDB_BASE_URL}/movie/{tmdb_id}",
-            params={"api_key": TMDB_API_KEY},
+            params={"api_key": TMDB_API_KEY, "append_to_response": "credits,images"},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -71,6 +71,20 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         GenreOut(id=g["id"], name=g["name"])
         for g in data.get("genres", [])
     ]
+
+    cast_data = data.get("credits", {}).get("cast", [])[:6]
+    cast = [
+        {
+            "id": c.get("id"),
+            "name": c.get("name"),
+            "character": c.get("character"),
+            "profile_path": c.get("profile_path"),
+        }
+        for c in cast_data
+    ]
+
+    backdrops_data = data.get("images", {}).get("backdrops", [])[:10]
+    backdrops = [b.get("file_path") for b in backdrops_data if b.get("file_path")]
 
     detail = MovieDetail(
         tmdb_id=data["id"],
@@ -81,5 +95,7 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         overview=data.get("overview"),
         runtime=data.get("runtime"),
         genres=genres,
+        cast=cast,
+        backdrops=backdrops,
     )
     return detail.model_dump()

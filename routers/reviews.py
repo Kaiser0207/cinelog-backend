@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from typing import Any, Optional
 
@@ -130,6 +131,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         spotify_track_id, spotify_track_name, spotify_artist_name,
         emotion, pacing, acting, cinematography, soundtrack,
         is_deleted, created_at, updated_at,
+        cast_info, ai_recommendation, custom_backdrop_url
     ) = row
 
     with conn.cursor() as cur:
@@ -198,6 +200,9 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         is_deleted=is_deleted,
         created_at=created_at,
         updated_at=updated_at,
+        cast_info=cast_info if cast_info else [],
+        ai_recommendation=ai_recommendation,
+        custom_backdrop_url=custom_backdrop_url,
     ).model_dump()
 
 
@@ -209,7 +214,8 @@ REVIEW_COLUMNS = (
     "r.id, r.movie_id, r.review_text, r.review_font, "
     "r.spotify_track_id, r.spotify_track_name, r.spotify_artist_name, "
     "r.emotion, r.pacing, r.acting, r.cinematography, r.soundtrack, "
-    "r.is_deleted, r.created_at, r.updated_at"
+    "r.is_deleted, r.created_at, r.updated_at, "
+    "r.cast_info, r.ai_recommendation, r.custom_backdrop_url"
 )
 
 
@@ -340,8 +346,9 @@ async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin))
                     INSERT INTO reviews (
                         movie_id, review_text, review_font,
                         spotify_track_id, spotify_track_name, spotify_artist_name,
-                        emotion, pacing, acting, cinematography, soundtrack
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        emotion, pacing, acting, cinematography, soundtrack,
+                        cast_info, ai_recommendation, custom_backdrop_url
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -356,6 +363,9 @@ async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin))
                         body.acting,
                         body.cinematography,
                         body.soundtrack,
+                        json.dumps(body.cast_info) if body.cast_info else '[]',
+                        body.ai_recommendation,
+                        body.custom_backdrop_url,
                     ),
                 )
                 review_id: int = cur.fetchone()[0]
@@ -412,6 +422,8 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                     "acting": body.acting,
                     "cinematography": body.cinematography,
                     "soundtrack": body.soundtrack,
+                    "ai_recommendation": body.ai_recommendation,
+                    "custom_backdrop_url": body.custom_backdrop_url,
                 }
 
                 for col, val in field_map.items():
