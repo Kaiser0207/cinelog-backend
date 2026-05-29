@@ -1,0 +1,102 @@
+import os
+import psycopg2
+import psycopg2.pool
+import psycopg2.extras
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+_pool: psycopg2.pool.ThreadedConnectionPool | None = None
+
+
+def get_pool() -> psycopg2.pool.ThreadedConnectionPool:
+    """Return the global connection pool, creating it if needed."""
+    global _pool
+    if _pool is None or _pool.closed:
+        _pool = psycopg2.pool.ThreadedConnectionPool(
+            minconn=1,
+            maxconn=10,
+            dsn=DATABASE_URL,
+        )
+    return _pool
+
+
+def get_db():
+    """Yield a connection from the pool. Auto-commits on success, rolls back on error."""
+    pool = get_pool()
+    conn = pool.getconn()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        pool.putconn(conn)
+
+
+CREATE_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS movies (
+    id SERIAL PRIMARY KEY,
+    tmdb_id INTEGER UNIQUE NOT NULL,
+    title TEXT NOT NULL,
+    runtime INTEGER,
+    backdrop_path TEXT,
+    poster_path TEXT,
+    release_date TEXT,
+    overview TEXT
+);
+
+CREATE TABLE IF NOT EXISTS genres (
+    id SERIAL PRIMARY KEY,
+    tmdb_genre_id INTEGER UNIQUE NOT NULL,
+    name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS movie_genres (
+    movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
+    genre_id INTEGER NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+    PRIMARY KEY (movie_id, genre_id)
+);
+
+CREATE TABLE IF NOT EXISTS reviews (
+    id SERIAL PRIMARY KEY,
+    movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
+    review_text TEXT,
+    review_font TEXT DEFAULT 'Outfit',
+    spotify_track_id TEXT,
+    spotify_track_name TEXT,
+    spotify_artist_name TEXT,
+    emotion REAL,
+    pacing REAL,
+    acting REAL,
+    cinematography REAL,
+    soundtrack REAL,
+    is_deleted BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS watch_history (
+    id SERIAL PRIMARY KEY,
+    review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    watched_date DATE NOT NULL
+);
+"""
+
+
+def init_db():
+    """Create all tables if they do not exist."""
+    pool = get_pool()
+    conn = pool.getconn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(CREATE_TABLES_SQL)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        pool.putconn(conn)

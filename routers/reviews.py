@@ -1,0 +1,588 @@
+from __future__ import annotations
+
+import asyncio
+import math
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam
+
+from database import get_db
+from models import (
+    GenreOut,
+    MovieInReview,
+    ReviewCreate,
+    ReviewResponse,
+    ReviewUpdate,
+    WatchDateAdd,
+)
+from routers.auth import verify_admin
+from services import tmdb as tmdb_service
+
+router = APIRouter(prefix="/api/reviews", tags=["reviews"])
+
+
+# ---------------------------------------------------------------------------
+# Score helpers
+# ---------------------------------------------------------------------------
+
+def _round_half(value: float) -> float:
+    """Round to nearest 0.5."""
+    return math.floor(value * 2 + 0.5) / 2
+
+
+def _compute_scores(
+    emotion: float | None,
+    pacing: float | None,
+    acting: float | None,
+    cinematography: float | None,
+    soundtrack: float | None,
+) -> tuple[float | None, float | None, float | None]:
+    """Return (entertainment_score, cinematic_score, total_score) or None if inputs missing."""
+    entertainment: float | None = None
+    cinematic: float | None = None
+    total: float | None = None
+
+    if emotion is not None and pacing is not None:
+        entertainment = _round_half((emotion + pacing) / 2)
+    if acting is not None and cinematography is not None and soundtrack is not None:
+        cinematic = _round_half((acting + cinematography + soundtrack) / 3)
+    if entertainment is not None and cinematic is not None:
+        total = _round_half((entertainment + cinematic) / 2)
+
+    return entertainment, cinematic, total
+
+
+# ---------------------------------------------------------------------------
+# DB helper: upsert movie + genres (reused from movies router logic)
+# ---------------------------------------------------------------------------
+
+def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
+    """Insert or update a movie and its genres. Returns the internal movie id."""
+    db_gen = get_db()
+    conn = next(db_gen)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO movies (tmdb_id, title, runtime, backdrop_path, poster_path, release_date, overview)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (tmdb_id) DO UPDATE SET
+                    title = EXCLUDED.title,
+                    runtime = EXCLUDED.runtime,
+                    backdrop_path = EXCLUDED.backdrop_path,
+                    poster_path = EXCLUDED.poster_path,
+                    release_date = EXCLUDED.release_date,
+                    overview = EXCLUDED.overview
+                RETURNING id
+                """,
+                (
+                    movie_data["tmdb_id"],
+                    movie_data["title"],
+                    movie_data.get("runtime"),
+                    movie_data.get("backdrop_path"),
+                    movie_data.get("poster_path"),
+                    movie_data.get("release_date"),
+                    movie_data.get("overview"),
+                ),
+            )
+            movie_id: int = cur.fetchone()[0]
+
+            # Delete old genre links and re-insert
+            cur.execute("DELETE FROM movie_genres WHERE movie_id = %s", (movie_id,))
+
+            for genre in movie_data.get("genres", []):
+                cur.execute(
+                    """
+                    INSERT INTO genres (tmdb_genre_id, name)
+                    VALUES (%s, %s)
+                    ON CONFLICT (tmdb_genre_id) DO UPDATE SET name = EXCLUDED.name
+                    RETURNING id
+                    """,
+                    (genre["id"], genre["name"]),
+                )
+                genre_id: int = cur.fetchone()[0]
+                cur.execute(
+                    "INSERT INTO movie_genres (movie_id, genre_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (movie_id, genre_id),
+                )
+
+        next(db_gen, None)
+    except StopIteration:
+        pass
+    except Exception:
+        try:
+            next(db_gen, None)
+        except Exception:
+            pass
+        raise
+
+    return movie_id
+
+
+# ---------------------------------------------------------------------------
+# DB helper: build a full ReviewResponse from a review row
+# ---------------------------------------------------------------------------
+
+def _build_review_response(row: tuple, conn: Any) -> dict:
+    """Given a review row and a DB connection, assemble a full ReviewResponse dict."""
+    (
+        review_id, movie_id, review_text, review_font,
+        spotify_track_id, spotify_track_name, spotify_artist_name,
+        emotion, pacing, acting, cinematography, soundtrack,
+        is_deleted, created_at, updated_at,
+    ) = row
+
+    with conn.cursor() as cur:
+        # Movie info
+        cur.execute(
+            "SELECT title, poster_path, backdrop_path, runtime, release_date, overview FROM movies WHERE id = %s",
+            (movie_id,),
+        )
+        movie_row = cur.fetchone()
+
+        # Genres
+        cur.execute(
+            """
+            SELECT g.tmdb_genre_id, g.name
+            FROM genres g
+            JOIN movie_genres mg ON mg.genre_id = g.id
+            WHERE mg.movie_id = %s
+            """,
+            (movie_id,),
+        )
+        genre_rows = cur.fetchall()
+
+        # Watch history
+        cur.execute(
+            "SELECT id, watched_date FROM watch_history WHERE review_id = %s ORDER BY watched_date",
+            (review_id,),
+        )
+        watch_rows = cur.fetchall()
+
+    genres = [GenreOut(id=g[0], name=g[1]).model_dump() for g in genre_rows]
+
+    movie = MovieInReview(
+        title=movie_row[0] if movie_row else "",
+        poster_path=movie_row[1] if movie_row else None,
+        backdrop_path=movie_row[2] if movie_row else None,
+        runtime=movie_row[3] if movie_row else None,
+        release_date=movie_row[4] if movie_row else None,
+        overview=movie_row[5] if movie_row else None,
+        genres=genres,
+    ).model_dump()
+
+    entertainment, cinematic, total = _compute_scores(
+        emotion, pacing, acting, cinematography, soundtrack
+    )
+
+    watch_dates = [str(w[1]) for w in watch_rows]
+
+    return ReviewResponse(
+        id=review_id,
+        movie=movie,
+        review_text=review_text,
+        review_font=review_font,
+        spotify_track_id=spotify_track_id,
+        spotify_track_name=spotify_track_name,
+        spotify_artist_name=spotify_artist_name,
+        emotion=emotion,
+        pacing=pacing,
+        acting=acting,
+        cinematography=cinematography,
+        soundtrack=soundtrack,
+        entertainment_score=entertainment,
+        cinematic_score=cinematic,
+        total_score=total,
+        watch_dates=watch_dates,
+        watch_count=len(watch_dates),
+        is_deleted=is_deleted,
+        created_at=created_at,
+        updated_at=updated_at,
+    ).model_dump()
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+REVIEW_COLUMNS = (
+    "r.id, r.movie_id, r.review_text, r.review_font, "
+    "r.spotify_track_id, r.spotify_track_name, r.spotify_artist_name, "
+    "r.emotion, r.pacing, r.acting, r.cinematography, r.soundtrack, "
+    "r.is_deleted, r.created_at, r.updated_at"
+)
+
+
+@router.get("")
+async def list_reviews(
+    offset: int = QueryParam(0, ge=0),
+    limit: int = QueryParam(5, ge=1, le=100),
+    sort: str = QueryParam("newest"),
+    genre: Optional[str] = QueryParam(None),
+):
+    """Paginated, sorted, genre-filtered list of reviews (excludes soft-deleted)."""
+
+    def _query() -> tuple[list[dict], int]:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                base_from = "FROM reviews r JOIN movies m ON r.movie_id = m.id"
+                where = "WHERE r.is_deleted = FALSE"
+                params: list[Any] = []
+
+                if genre:
+                    base_from += (
+                        " JOIN movie_genres mg ON mg.movie_id = m.id"
+                        " JOIN genres g ON g.id = mg.genre_id"
+                    )
+                    where += " AND g.name = %s"
+                    params.append(genre)
+
+                # Count
+                count_params = list(params)
+                cur.execute(f"SELECT COUNT(*) {base_from} {where}", count_params)
+                total: int = cur.fetchone()[0]
+
+                # Sort
+                sort_sql = {
+                    "newest": "r.created_at DESC",
+                    "rating": (
+                        "CASE WHEN r.emotion IS NOT NULL AND r.pacing IS NOT NULL "
+                        "AND r.acting IS NOT NULL AND r.cinematography IS NOT NULL "
+                        "AND r.soundtrack IS NOT NULL THEN "
+                        "((r.emotion + r.pacing) / 2.0 + (r.acting + r.cinematography + r.soundtrack) / 3.0) / 2.0 "
+                        "ELSE 0 END DESC"
+                    ),
+                    "title": "m.title ASC",
+                }
+                order = sort_sql.get(sort, "r.created_at DESC")
+
+                select_query = (
+                    f"SELECT {REVIEW_COLUMNS} {base_from} {where} "
+                    f"ORDER BY {order} LIMIT %s OFFSET %s"
+                )
+                params.extend([limit, offset])
+                cur.execute(select_query, params)
+                rows = cur.fetchall()
+
+                results = [_build_review_response(row, conn) for row in rows]
+
+            next(db_gen, None)
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+
+        return results, total
+
+    results, total = await asyncio.to_thread(_query)
+    return {"reviews": results, "total": total, "offset": offset, "limit": limit}
+
+
+@router.get("/{review_id}")
+async def get_review(review_id: int):
+    """Get a single review with full movie data, genres, watch history, and computed scores."""
+
+    def _query() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT {REVIEW_COLUMNS} FROM reviews r WHERE r.id = %s",
+                    (review_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Review not found")
+                result = _build_review_response(row, conn)
+            next(db_gen, None)
+        except HTTPException:
+            raise
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return result
+
+    return await asyncio.to_thread(_query)
+
+
+@router.post("", status_code=201)
+async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin)):
+    """Create a new review. Upserts the movie from TMDB first."""
+    # 1. Fetch movie details from TMDB
+    try:
+        movie_data = await tmdb_service.get_movie_details(body.tmdb_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Movie not found on TMDB") from exc
+
+    # 2. Upsert movie + genres
+    movie_id = await asyncio.to_thread(_upsert_movie_sync, movie_data)
+
+    # 3. Insert review + watch dates
+    def _insert() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO reviews (
+                        movie_id, review_text, review_font,
+                        spotify_track_id, spotify_track_name, spotify_artist_name,
+                        emotion, pacing, acting, cinematography, soundtrack
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """,
+                    (
+                        movie_id,
+                        body.review_text,
+                        body.review_font,
+                        body.spotify_track_id,
+                        body.spotify_track_name,
+                        body.spotify_artist_name,
+                        body.emotion,
+                        body.pacing,
+                        body.acting,
+                        body.cinematography,
+                        body.soundtrack,
+                    ),
+                )
+                review_id: int = cur.fetchone()[0]
+
+                for wd in body.watch_dates:
+                    cur.execute(
+                        "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s)",
+                        (review_id, wd),
+                    )
+
+                # Fetch full review
+                cur.execute(
+                    f"SELECT {REVIEW_COLUMNS} FROM reviews r WHERE r.id = %s",
+                    (review_id,),
+                )
+                row = cur.fetchone()
+                result = _build_review_response(row, conn)
+
+            next(db_gen, None)
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return result
+
+    return await asyncio.to_thread(_insert)
+
+
+@router.put("/{review_id}")
+async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depends(verify_admin)):
+    """Update review fields and set updated_at = NOW()."""
+
+    def _update() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                # Build dynamic SET clause
+                fields: list[str] = []
+                values: list[Any] = []
+
+                field_map = {
+                    "review_text": body.review_text,
+                    "review_font": body.review_font,
+                    "spotify_track_id": body.spotify_track_id,
+                    "spotify_track_name": body.spotify_track_name,
+                    "spotify_artist_name": body.spotify_artist_name,
+                    "emotion": body.emotion,
+                    "pacing": body.pacing,
+                    "acting": body.acting,
+                    "cinematography": body.cinematography,
+                    "soundtrack": body.soundtrack,
+                }
+
+                for col, val in field_map.items():
+                    if val is not None:
+                        fields.append(f"{col} = %s")
+                        values.append(val)
+
+                if not fields:
+                    raise HTTPException(status_code=400, detail="No fields to update")
+
+                fields.append("updated_at = NOW()")
+                values.append(review_id)
+
+                cur.execute(
+                    f"UPDATE reviews SET {', '.join(fields)} WHERE id = %s AND is_deleted = FALSE RETURNING id",
+                    values,
+                )
+                updated = cur.fetchone()
+                if not updated:
+                    raise HTTPException(status_code=404, detail="Review not found")
+
+                cur.execute(
+                    f"SELECT {REVIEW_COLUMNS} FROM reviews r WHERE r.id = %s",
+                    (review_id,),
+                )
+                row = cur.fetchone()
+                result = _build_review_response(row, conn)
+
+            next(db_gen, None)
+        except HTTPException:
+            raise
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return result
+
+    return await asyncio.to_thread(_update)
+
+
+@router.delete("/{review_id}")
+async def delete_review(review_id: int, _admin: str = Depends(verify_admin)):
+    """Soft delete a review (set is_deleted = true)."""
+
+    def _delete() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE reviews SET is_deleted = TRUE, updated_at = NOW() WHERE id = %s RETURNING id",
+                    (review_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Review not found")
+            next(db_gen, None)
+        except HTTPException:
+            raise
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return {"success": True, "id": review_id}
+
+    return await asyncio.to_thread(_delete)
+
+
+@router.post("/{review_id}/restore")
+async def restore_review(review_id: int, _admin: str = Depends(verify_admin)):
+    """Restore a soft-deleted review."""
+
+    def _restore() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE reviews SET is_deleted = FALSE, updated_at = NOW() WHERE id = %s RETURNING id",
+                    (review_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Review not found")
+            next(db_gen, None)
+        except HTTPException:
+            raise
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return {"success": True, "id": review_id}
+
+    return await asyncio.to_thread(_restore)
+
+
+@router.post("/{review_id}/watch")
+async def add_watch_date(review_id: int, body: WatchDateAdd, _admin: str = Depends(verify_admin)):
+    """Add a watch date to a review."""
+
+    def _add() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                # Verify review exists
+                cur.execute("SELECT id FROM reviews WHERE id = %s", (review_id,))
+                if not cur.fetchone():
+                    raise HTTPException(status_code=404, detail="Review not found")
+
+                cur.execute(
+                    "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s) RETURNING id, watched_date",
+                    (review_id, body.watched_date),
+                )
+                watch_row = cur.fetchone()
+
+            next(db_gen, None)
+        except HTTPException:
+            raise
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return {"id": watch_row[0], "watched_date": str(watch_row[1])}
+
+    return await asyncio.to_thread(_add)
+
+
+@router.delete("/{review_id}/watch/{watch_id}")
+async def remove_watch_date(review_id: int, watch_id: int, _admin: str = Depends(verify_admin)):
+    """Remove a watch date from a review."""
+
+    def _remove() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM watch_history WHERE id = %s AND review_id = %s RETURNING id",
+                    (watch_id, review_id),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Watch date not found")
+            next(db_gen, None)
+        except HTTPException:
+            raise
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return {"success": True}
+
+    return await asyncio.to_thread(_remove)
