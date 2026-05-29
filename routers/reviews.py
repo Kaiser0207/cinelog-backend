@@ -131,7 +131,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         spotify_track_id, spotify_track_name, spotify_artist_name,
         emotion, pacing, acting, cinematography, soundtrack,
         is_deleted, created_at, updated_at,
-        cast_info, ai_recommendation, custom_backdrop_url
+        cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies
     ) = row
 
     with conn.cursor() as cur:
@@ -202,6 +202,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         updated_at=updated_at,
         cast_info=cast_info if cast_info else [],
         ai_recommendation=ai_recommendation,
+        ai_related_movies=ai_related_movies if ai_related_movies else [],
         custom_backdrop_url=custom_backdrop_url,
     ).model_dump()
 
@@ -215,7 +216,7 @@ REVIEW_COLUMNS = (
     "r.spotify_track_id, r.spotify_track_name, r.spotify_artist_name, "
     "r.emotion, r.pacing, r.acting, r.cinematography, r.soundtrack, "
     "r.is_deleted, r.created_at, r.updated_at, "
-    "r.cast_info, r.ai_recommendation, r.custom_backdrop_url"
+    "r.cast_info, r.ai_recommendation, r.custom_backdrop_url, r.ai_related_movies"
 )
 
 
@@ -347,8 +348,8 @@ async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin))
                         movie_id, review_text, review_font,
                         spotify_track_id, spotify_track_name, spotify_artist_name,
                         emotion, pacing, acting, cinematography, soundtrack,
-                        cast_info, ai_recommendation, custom_backdrop_url
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -366,6 +367,7 @@ async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin))
                         json.dumps(body.cast_info) if body.cast_info else '[]',
                         body.ai_recommendation,
                         body.custom_backdrop_url,
+                        json.dumps(body.ai_related_movies) if body.ai_related_movies else '[]',
                     ),
                 )
                 review_id: int = cur.fetchone()[0]
@@ -424,6 +426,7 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                     "soundtrack": body.soundtrack,
                     "ai_recommendation": body.ai_recommendation,
                     "custom_backdrop_url": body.custom_backdrop_url,
+                    "ai_related_movies": json.dumps(body.ai_related_movies) if body.ai_related_movies is not None else None,
                 }
 
                 for col, val in field_map.items():

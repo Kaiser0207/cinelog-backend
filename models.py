@@ -59,6 +59,7 @@ class ReviewCreate(BaseModel):
     watch_dates: list[str] = []
     cast_info: list[dict] = []
     ai_recommendation: Optional[str] = None
+    ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
 
 
@@ -74,6 +75,7 @@ class ReviewUpdate(BaseModel):
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
     ai_recommendation: Optional[str] = None
+    ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
 
 
@@ -110,6 +112,7 @@ class ReviewResponse(BaseModel):
     updated_at: Optional[datetime] = None
     cast_info: list[dict] = []
     ai_recommendation: Optional[str] = None
+    ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
 
 
@@ -132,6 +135,7 @@ class AIScores(BaseModel):
     cinematography: float = Field(..., ge=0, le=10)
     soundtrack: float = Field(..., ge=0, le=10)
     recommendation: Optional[str] = None
+    related_movies: list[str] = []
 
 
 # ---------------------------------------------------------------------------

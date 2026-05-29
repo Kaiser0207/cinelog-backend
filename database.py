@@ -94,6 +94,19 @@ def init_db():
     try:
         with conn.cursor() as cur:
             cur.execute(CREATE_TABLES_SQL)
+            
+            # Add missing columns safely
+            alter_statements = [
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS cast_info JSONB DEFAULT '[]';",
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_recommendation TEXT;",
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS custom_backdrop_url TEXT;",
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_related_movies JSONB DEFAULT '[]';"
+            ]
+            for stmt in alter_statements:
+                try:
+                    cur.execute(stmt)
+                except Exception:
+                    pass
         conn.commit()
     except Exception:
         conn.rollback()
