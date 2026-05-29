@@ -33,7 +33,7 @@ async def predict_scores(review_text: str) -> AIScores:
     """Use Gemini 2.0 Flash to predict review scores from text."""
     try:
         response = await client.aio.models.generate_content(
-            model="gemini-1.5-flash",
+            model="gemini-2.5-flash",
             contents=review_text,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
