@@ -364,7 +364,7 @@ async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin))
                         body.acting,
                         body.cinematography,
                         body.soundtrack,
-                        json.dumps(body.cast_info) if body.cast_info else '[]',
+                        json.dumps(body.cast_info) if body.cast_info else json.dumps(movie_data.get("cast", [])),
                         body.ai_recommendation,
                         body.custom_backdrop_url,
                         json.dumps(body.ai_related_movies) if body.ai_related_movies else '[]',
@@ -404,6 +404,44 @@ async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin))
 async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depends(verify_admin)):
     """Update review fields and set updated_at = NOW()."""
 
+    # Auto-fetch cast info if missing in DB and empty in body
+    cast_to_save = body.cast_info
+    if not cast_to_save:
+        def _get_tmdb_id_and_cast():
+            db_gen = get_db()
+            conn = next(db_gen)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT m.tmdb_id, r.cast_info FROM reviews r JOIN movies m ON r.movie_id = m.id WHERE r.id = %s",
+                        (review_id,)
+                    )
+                    row = cur.fetchone()
+                    return row if row else None
+            finally:
+                try:
+                    next(db_gen, None)
+                except Exception:
+                    pass
+        row_info = await asyncio.to_thread(_get_tmdb_id_and_cast)
+        if row_info:
+            tmdb_id, current_cast = row_info
+            # Check if current_cast is empty
+            is_empty = False
+            if not current_cast:
+                is_empty = True
+            elif isinstance(current_cast, list) and len(current_cast) == 0:
+                is_empty = True
+            elif isinstance(current_cast, str) and (current_cast == '[]' or current_cast == ''):
+                is_empty = True
+
+            if is_empty:
+                try:
+                    movie_data = await tmdb_service.get_movie_details(tmdb_id)
+                    cast_to_save = movie_data.get("cast", [])
+                except Exception:
+                    pass
+
     def _update() -> dict:
         db_gen = get_db()
         conn = next(db_gen)
@@ -427,6 +465,7 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                     "ai_recommendation": body.ai_recommendation,
                     "custom_backdrop_url": body.custom_backdrop_url,
                     "ai_related_movies": json.dumps(body.ai_related_movies) if body.ai_related_movies is not None else None,
+                    "cast_info": json.dumps(cast_to_save) if cast_to_save else None,
                 }
 
                 for col, val in field_map.items():

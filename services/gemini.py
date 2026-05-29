@@ -64,6 +64,7 @@ async def predict_scores(review_text: str) -> AIScores:
             cinematography=_round_half(raw["cinematography"]),
             soundtrack=_round_half(raw["soundtrack"]),
             recommendation=raw.get("recommendation"),
+            related_movies=raw.get("related_movies", []),
         )
         return scores
 
