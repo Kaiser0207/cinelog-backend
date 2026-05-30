@@ -93,9 +93,26 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
                 overview = t.get("data", {}).get("overview", "")
                 break
 
+    # Determine title based on original_language
+    asian_langs = {"zh", "ja", "ko", "th", "hi", "vi", "ms", "id"}
+    original_lang = data.get("original_language")
+    
+    final_title = data.get("title", "")
+    if original_lang not in asian_langs:
+        # For non-Asian movies, try to get English title
+        for t in data.get("translations", {}).get("translations", []):
+            if t.get("iso_639_1") == "en":
+                en_title = t.get("data", {}).get("title", "")
+                if en_title:
+                    final_title = en_title
+                break
+        # Fallback to original_title if English title not found
+        if final_title == data.get("title", "") and data.get("original_title"):
+            final_title = data.get("original_title")
+
     detail = MovieDetail(
         tmdb_id=data["id"],
-        title=data.get("title", ""),
+        title=final_title,
         poster_path=data.get("poster_path"),
         backdrop_path=data.get("backdrop_path"),
         release_date=data.get("release_date"),
