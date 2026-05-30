@@ -14,7 +14,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from database import init_db
 from routers import auth, movies, reviews, ai, upload
 from routers import spotify as spotify_router
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+import os
 
 load_dotenv()
 
@@ -57,9 +58,12 @@ app.include_router(ai.router)
 app.include_router(spotify_router.router)
 app.include_router(upload.router)
 
-# Mount static files for uploads
-app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
-
+@app.get("/uploads/{filename}")
+async def get_uploaded_file(filename: str):
+    file_path = os.path.join("uploads", filename)
+    if os.path.exists(file_path):
+        return FileResponse(file_path)
+    return {"error": "File not found"}
 
 @app.get("/")
 async def root():
