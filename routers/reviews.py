@@ -487,6 +487,14 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                 if not updated:
                     raise HTTPException(status_code=404, detail="Review not found")
 
+                if body.watch_dates is not None:
+                    cur.execute("DELETE FROM watch_history WHERE review_id = %s", (review_id,))
+                    for wd in body.watch_dates:
+                        cur.execute(
+                            "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s)",
+                            (review_id, wd),
+                        )
+
                 cur.execute(
                     f"SELECT {REVIEW_COLUMNS} FROM reviews r WHERE r.id = %s",
                     (review_id,),

@@ -78,6 +78,7 @@ class ReviewUpdate(BaseModel):
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
     cast_info: list[dict] = []
+    watch_dates: Optional[list[str]] = None
 
 
 class MovieInReview(BaseModel):
