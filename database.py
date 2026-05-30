@@ -100,7 +100,9 @@ def init_db():
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS cast_info JSONB DEFAULT '[]';",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_recommendation TEXT;",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS custom_backdrop_url TEXT;",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_related_movies JSONB DEFAULT '[]';"
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_related_movies JSONB DEFAULT '[]';",
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS directors_info JSONB DEFAULT '[]';",
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS writers_info JSONB DEFAULT '[]';"
             ]
             for stmt in alter_statements:
                 try:

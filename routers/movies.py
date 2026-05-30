@@ -84,6 +84,16 @@ async def search_movies(query: str = Query(..., min_length=1)):
     return results
 
 
+@router.get("/{tmdb_id}/recommendations")
+async def get_recommendations(tmdb_id: int):
+    """Get TMDB recommended movies for a given movie."""
+    try:
+        results = await tmdb_service.get_recommendations(tmdb_id)
+        return {"results": results}
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Could not fetch recommendations") from exc
+
+
 @router.get("/{tmdb_id}")
 async def get_movie(tmdb_id: int):
     """Fetch movie details from TMDB and upsert into DB."""

@@ -83,6 +83,16 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         for c in cast_data
     ]
 
+    crew_data = data.get("credits", {}).get("crew", [])
+    directors = [
+        {"id": c.get("id"), "name": c.get("name")}
+        for c in crew_data if c.get("job") == "Director"
+    ]
+    writers = [
+        {"id": c.get("id"), "name": c.get("name")}
+        for c in crew_data if c.get("job") in ("Screenplay", "Writer", "Story")
+    ]
+
     backdrops_data = data.get("images", {}).get("backdrops", [])[:10]
     backdrops = [b.get("file_path") for b in backdrops_data if b.get("file_path")]
 
@@ -121,5 +131,29 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         genres=genres,
         cast=cast,
         backdrops=backdrops,
+        directors=directors,
+        writers=writers,
     )
     return detail.model_dump()
+
+
+async def get_recommendations(tmdb_id: int) -> list[dict]:
+    """Get similar/recommended movies from TMDB."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.get(
+            f"{TMDB_BASE_URL}/movie/{tmdb_id}/recommendations",
+            params={"api_key": TMDB_API_KEY, "language": "zh-TW", "page": 1},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    results = []
+    for item in data.get("results", [])[:8]:
+        results.append({
+            "tmdb_id": item["id"],
+            "title": item.get("title", ""),
+            "poster_path": item.get("poster_path"),
+            "release_date": item.get("release_date"),
+            "vote_average": item.get("vote_average"),
+        })
+    return results

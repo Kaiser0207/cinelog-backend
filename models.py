@@ -38,6 +38,8 @@ class MovieDetail(BaseModel):
     genres: list[GenreOut] = []
     backdrops: list[str] = []
     cast: list[dict] = []
+    directors: list[dict] = []
+    writers: list[dict] = []
 
 
 # ---------------------------------------------------------------------------
@@ -58,6 +60,8 @@ class ReviewCreate(BaseModel):
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
     watch_dates: list[str] = []
     cast_info: list[dict] = []
+    directors_info: list[dict] = []
+    writers_info: list[dict] = []
     ai_recommendation: Optional[str] = None
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
@@ -78,6 +82,8 @@ class ReviewUpdate(BaseModel):
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
     cast_info: list[dict] = []
+    directors_info: list[dict] = []
+    writers_info: list[dict] = []
     watch_dates: Optional[list[str]] = None
 
 
@@ -113,6 +119,8 @@ class ReviewResponse(BaseModel):
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     cast_info: list[dict] = []
+    directors_info: list[dict] = []
+    writers_info: list[dict] = []
     ai_recommendation: Optional[str] = None
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
