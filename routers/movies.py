@@ -146,8 +146,7 @@ async def migrate_crew():
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT r.id, m.tmdb_id FROM reviews r JOIN movies m ON r.movie_id = m.id "
-                    "WHERE r.directors_info IS NULL OR r.directors_info::text = '[]'"
+                    "SELECT r.id, m.tmdb_id FROM reviews r JOIN movies m ON r.movie_id = m.id"
                 )
                 return cur.fetchall()
         finally:
@@ -156,15 +155,15 @@ async def migrate_crew():
             except Exception:
                 pass
                 
-    def _update_review(rev_id, directors, writers):
+    def _update_review(rev_id, directors, writers, cast):
         import json
         db_gen = get_db()
         conn = next(db_gen)
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "UPDATE reviews SET directors_info = %s, writers_info = %s WHERE id = %s",
-                    (json.dumps(directors), json.dumps(writers), rev_id)
+                    "UPDATE reviews SET directors_info = %s, writers_info = %s, cast_info = %s WHERE id = %s",
+                    (json.dumps(directors), json.dumps(writers), json.dumps(cast), rev_id)
                 )
         finally:
             try:
@@ -179,7 +178,8 @@ async def migrate_crew():
             details = await tmdb_service.get_movie_details(tmdb_id)
             directors = details.get("directors", [])
             writers = details.get("writers", [])
-            await asyncio.to_thread(_update_review, rev_id, directors, writers)
+            cast = details.get("cast", [])
+            await asyncio.to_thread(_update_review, rev_id, directors, writers, cast)
             count += 1
             await asyncio.sleep(0.2)
         except Exception:
