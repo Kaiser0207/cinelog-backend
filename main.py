@@ -12,8 +12,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
-from routers import auth, movies, reviews, ai
+from routers import auth, movies, reviews, ai, upload
 from routers import spotify as spotify_router
+from fastapi.staticfiles import StaticFiles
 
 load_dotenv()
 
@@ -54,8 +55,16 @@ app.include_router(movies.router)
 app.include_router(reviews.router)
 app.include_router(ai.router)
 app.include_router(spotify_router.router)
+app.include_router(upload.router)
+
+# Mount static files for uploads
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 
 @app.get("/")
 async def root():
     return {"status": "CineLog API is running"}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

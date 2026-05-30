@@ -36,7 +36,7 @@ async def search_movies(query: str) -> list[dict[str, Any]]:
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.get(
             f"{TMDB_BASE_URL}/search/movie",
-            params={"api_key": TMDB_API_KEY, "query": query, "page": 1},
+            params={"api_key": TMDB_API_KEY, "query": query, "page": 1, "language": "zh-TW"},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -62,7 +62,7 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.get(
             f"{TMDB_BASE_URL}/movie/{tmdb_id}",
-            params={"api_key": TMDB_API_KEY, "append_to_response": "credits,images"},
+            params={"api_key": TMDB_API_KEY, "append_to_response": "credits,images,translations", "language": "zh-TW", "include_image_language": "en,null"},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -86,13 +86,20 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
     backdrops_data = data.get("images", {}).get("backdrops", [])[:10]
     backdrops = [b.get("file_path") for b in backdrops_data if b.get("file_path")]
 
+    overview = data.get("overview")
+    if not overview:
+        for t in data.get("translations", {}).get("translations", []):
+            if t.get("iso_639_1") == "en":
+                overview = t.get("data", {}).get("overview", "")
+                break
+
     detail = MovieDetail(
         tmdb_id=data["id"],
         title=data.get("title", ""),
         poster_path=data.get("poster_path"),
         backdrop_path=data.get("backdrop_path"),
         release_date=data.get("release_date"),
-        overview=data.get("overview"),
+        overview=overview,
         runtime=data.get("runtime"),
         genres=genres,
         cast=cast,

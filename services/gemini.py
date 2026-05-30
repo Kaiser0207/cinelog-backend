@@ -73,5 +73,9 @@ async def predict_scores(review_text: str) -> AIScores:
     except Exception as exc:
         print(f"[GEMINI ERROR] {type(exc).__name__}: {exc}")
         traceback.print_exc()
+        with open("error.log", "a") as f:
+            f.write(f"GEMINI ERROR: {type(exc).__name__} - {exc}\n")
+            f.write(traceback.format_exc())
+            f.write("\n")
         raise HTTPException(status_code=503, detail=f"AI prediction unavailable: {type(exc).__name__}") from exc
 
