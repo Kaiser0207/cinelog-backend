@@ -72,11 +72,20 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         for g in data.get("genres", [])
     ]
 
+    asian_langs = {"zh", "ja", "ko", "th", "hi", "vi", "ms", "id", "cn"}
+    original_lang = data.get("original_language")
+    is_asian = original_lang in asian_langs
+
+    def get_person_name(c):
+        if not is_asian and c.get("original_name"):
+            return c.get("original_name")
+        return c.get("name")
+
     cast_data = data.get("credits", {}).get("cast", [])[:6]
     cast = [
         {
             "id": c.get("id"),
-            "name": c.get("name"),
+            "name": get_person_name(c),
             "character": c.get("character"),
             "profile_path": c.get("profile_path"),
         }
@@ -85,11 +94,11 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
 
     crew_data = data.get("credits", {}).get("crew", [])
     directors = [
-        {"id": c.get("id"), "name": c.get("name")}
+        {"id": c.get("id"), "name": get_person_name(c)}
         for c in crew_data if c.get("job") == "Director"
     ]
     writers = [
-        {"id": c.get("id"), "name": c.get("name")}
+        {"id": c.get("id"), "name": get_person_name(c)}
         for c in crew_data if c.get("job") in ("Screenplay", "Writer", "Story")
     ]
 
@@ -104,11 +113,8 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
                 break
 
     # Determine title based on original_language
-    asian_langs = {"zh", "ja", "ko", "th", "hi", "vi", "ms", "id"}
-    original_lang = data.get("original_language")
-    
     final_title = data.get("title", "")
-    if original_lang not in asian_langs:
+    if not is_asian:
         # For non-Asian movies, try to get English title
         for t in data.get("translations", {}).get("translations", []):
             if t.get("iso_639_1") == "en":
