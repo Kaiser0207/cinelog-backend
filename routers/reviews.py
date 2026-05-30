@@ -136,9 +136,8 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
     ) = row
 
     with conn.cursor() as cur:
-        # Movie info
         cur.execute(
-            "SELECT title, poster_path, backdrop_path, runtime, release_date, overview FROM movies WHERE id = %s",
+            "SELECT title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id FROM movies WHERE id = %s",
             (movie_id,),
         )
         movie_row = cur.fetchone()
@@ -165,6 +164,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
     genres = [GenreOut(id=g[0], name=g[1]).model_dump() for g in genre_rows]
 
     movie = MovieInReview(
+        tmdb_id=movie_row[6] if movie_row else 0,
         title=movie_row[0] if movie_row else "",
         poster_path=movie_row[1] if movie_row else None,
         backdrop_path=movie_row[2] if movie_row else None,

@@ -88,6 +88,7 @@ class ReviewUpdate(BaseModel):
 
 
 class MovieInReview(BaseModel):
+    tmdb_id: int
     title: str
     poster_path: Optional[str] = None
     backdrop_path: Optional[str] = None
