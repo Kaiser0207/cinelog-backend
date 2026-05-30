@@ -96,3 +96,32 @@ async def get_movie(tmdb_id: int):
     movie_id = await asyncio.to_thread(_upsert_movie_and_genres, details)
     details["movie_id"] = movie_id
     return details
+
+@router.post("/migrate-zh")
+async def migrate_zh():
+    """Migrate all movies to zh-TW."""
+    def _get_all():
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT tmdb_id FROM movies")
+                return [r[0] for r in cur.fetchall()]
+        finally:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+                
+    tmdb_ids = await asyncio.to_thread(_get_all)
+    count = 0
+    for tmdb_id in tmdb_ids:
+        try:
+            details = await tmdb_service.get_movie_details(tmdb_id)
+            await asyncio.to_thread(_upsert_movie_and_genres, details)
+            count += 1
+            await asyncio.sleep(0.2)
+        except Exception:
+            pass
+            
+    return {"status": "ok", "migrated": count, "total": len(tmdb_ids)}
