@@ -135,3 +135,54 @@ async def migrate_zh():
             pass
             
     return {"status": "ok", "migrated": count, "total": len(tmdb_ids)}
+
+
+@router.post("/migrate-crew")
+async def migrate_crew():
+    """Migrate all existing reviews to include directors_info and writers_info."""
+    def _get_reviews_to_update():
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT r.id, m.tmdb_id FROM reviews r JOIN movies m ON r.movie_id = m.id "
+                    "WHERE r.directors_info IS NULL OR r.directors_info::text = '[]'"
+                )
+                return cur.fetchall()
+        finally:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+                
+    def _update_review(rev_id, directors, writers):
+        import json
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE reviews SET directors_info = %s, writers_info = %s WHERE id = %s",
+                    (json.dumps(directors), json.dumps(writers), rev_id)
+                )
+        finally:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+
+    reviews = await asyncio.to_thread(_get_reviews_to_update)
+    count = 0
+    for rev_id, tmdb_id in reviews:
+        try:
+            details = await tmdb_service.get_movie_details(tmdb_id)
+            directors = details.get("directors", [])
+            writers = details.get("writers", [])
+            await asyncio.to_thread(_update_review, rev_id, directors, writers)
+            count += 1
+            await asyncio.sleep(0.2)
+        except Exception:
+            pass
+
+    return {"status": "ok", "migrated": count, "total": len(reviews)}
