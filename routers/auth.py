@@ -155,6 +155,8 @@ async def passkey_register_verify(body: RegisterVerifyBody, x_admin_password: st
 
         return {"status": "ok", "verified": True}
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.post("/passkey/login-challenge")
@@ -238,6 +240,8 @@ async def passkey_login_verify(body: dict):
 
         return {"status": "ok", "admin_password": ADMIN_PASSWORD}
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.get("/passkey/devices")
