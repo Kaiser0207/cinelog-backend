@@ -2,6 +2,8 @@ import os
 import math
 import json
 import traceback
+import logging
+import asyncio
 
 from dotenv import load_dotenv
 from fastapi import HTTPException
@@ -9,6 +11,9 @@ from google import genai
 from google.genai import types
 
 from models import AIScores
+import database as db
+
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
@@ -42,20 +47,69 @@ def _round_half(value: float) -> float:
     return math.floor(value * 2 + 0.5) / 2
 
 
-async def predict_scores(review_text: str) -> AIScores:
-    """Use Gemini 2.0 Flash to predict review scores from text."""
+async def _call_gemini_with_logging(
+    prompt: str,
+    feature: str,
+    query_preview: str = "",
+    config: types.GenerateContentConfig | None = None
+) -> tuple[str, dict]:
+    """
+    統一的 Gemini 呼叫入口，自動記錄 token 用量到 ai_usage_logs 表。
+    回傳 (response_text, usage_dict)
+    """
+    success = True
+    error_msg = None
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
     try:
         response = await client.aio.models.generate_content(
             model="gemini-2.0-flash",
-            contents=review_text,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                response_schema=AIScores,
-            ),
+            contents=prompt,
+            config=config,
         )
 
-        raw = json.loads(response.text)
+        if hasattr(response, "usage_metadata") and response.usage_metadata:
+            usage["prompt_tokens"]     = response.usage_metadata.prompt_token_count or 0
+            usage["completion_tokens"] = response.usage_metadata.candidates_token_count or 0
+            usage["total_tokens"]      = response.usage_metadata.total_token_count or 0
+
+        return response.text, usage
+
+    except Exception as exc:
+        success = False
+        error_msg = str(exc)
+        logger.error("Gemini call failed [%s]: %s", feature, exc)
+        raise
+
+    finally:
+        asyncio.create_task(
+            db.insert_ai_usage_log(
+                feature=feature,
+                query_preview=query_preview,
+                model="gemini-2.0-flash",
+                success=success,
+                error_message=error_msg,
+                **usage
+            )
+        )
+
+
+async def predict_scores(review_text: str) -> AIScores:
+    """Use Gemini 2.0 Flash to predict review scores from text."""
+    try:
+        config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",
+            response_schema=AIScores,
+        )
+        response_text, usage = await _call_gemini_with_logging(
+            prompt=review_text,
+            feature="ai_scores",
+            query_preview=review_text[:100],
+            config=config
+        )
+
+        raw = json.loads(response_text)
 
         scores = AIScores(
             emotion=_round_half(raw["emotion"]),
@@ -79,3 +133,44 @@ async def predict_scores(review_text: str) -> AIScores:
             f.write("\n")
         raise HTTPException(status_code=503, detail=f"AI prediction unavailable: {type(exc).__name__}") from exc
 
+
+async def semantic_search(query: str, reviews_data: list[dict]) -> list[int]:
+    """
+    傳入精簡化的 reviews 資料（僅 id, title, overview），
+    請 Gemini 回傳最相關的 review id 清單。
+    """
+    slim_data = [
+        {"id": r["id"], "title": r["movie"]["title"], "overview": r["movie"].get("overview", "")[:300] if r.get("movie") else ""}
+        for r in reviews_data
+    ]
+
+    prompt = f"""
+You are a movie search assistant. Given the user query and a list of movies with their overviews,
+return the IDs of the most relevant movies in JSON format.
+
+User query: "{query}"
+
+Movies:
+{json.dumps(slim_data, ensure_ascii=False)}
+
+Respond ONLY with a JSON array of IDs (integers), sorted by relevance. Example: [42, 7, 15]
+Maximum 20 results.
+"""
+    try:
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json"
+        )
+        response_text, usage = await _call_gemini_with_logging(
+            prompt=prompt,
+            feature="semantic_search",
+            query_preview=query[:100],
+            config=config
+        )
+        
+        ids = json.loads(response_text)
+        if isinstance(ids, list):
+            return [int(x) for x in ids if isinstance(x, (int, str)) and str(x).isdigit()]
+        return []
+    except Exception as exc:
+        logger.error("semantic_search failed: %s", exc)
+        return []

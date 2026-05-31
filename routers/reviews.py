@@ -5,7 +5,7 @@ import json
 import math
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam
+from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam, BackgroundTasks
 
 from database import get_db
 from models import (
@@ -18,6 +18,10 @@ from models import (
 )
 from routers.auth import verify_admin
 from services import tmdb as tmdb_service
+from services.color_analytics import extract_palette_from_url
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 
@@ -120,6 +124,52 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
     return movie_id
 
 
+async def _extract_and_save_movie_palette(movie_id: int, backdrop_url: str):
+    """Background task: extract palette only if color_palette is null."""
+    if not backdrop_url:
+        return
+    try:
+        def _check_palette():
+            db_gen = get_db()
+            conn = next(db_gen)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT color_palette FROM movies WHERE id = %s", (movie_id,))
+                    row = cur.fetchone()
+                    return row[0] if row else None
+            finally:
+                try:
+                    next(db_gen, None)
+                except Exception:
+                    pass
+
+        existing_palette = await asyncio.to_thread(_check_palette)
+        if existing_palette:
+            return  # Already has palette
+        
+        palette = await asyncio.to_thread(extract_palette_from_url, backdrop_url)
+        if palette:
+            def _update_palette():
+                db_gen = get_db()
+                conn = next(db_gen)
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE movies SET color_palette = %s WHERE id = %s",
+                            (json.dumps(palette), movie_id)
+                        )
+                    next(db_gen, None)
+                finally:
+                    try:
+                        next(db_gen, None)
+                    except Exception:
+                        pass
+            await asyncio.to_thread(_update_palette)
+
+    except Exception as exc:
+        logger.error("_extract_and_save_movie_palette failed: %s", exc)
+
+
 # ---------------------------------------------------------------------------
 # DB helper: build a full ReviewResponse from a review row
 # ---------------------------------------------------------------------------
@@ -137,7 +187,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
 
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id FROM movies WHERE id = %s",
+            "SELECT title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette FROM movies WHERE id = %s",
             (movie_id,),
         )
         movie_row = cur.fetchone()
@@ -172,6 +222,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         release_date=movie_row[4] if movie_row else None,
         overview=movie_row[5] if movie_row else None,
         genres=genres,
+        color_palette=movie_row[7] if movie_row and movie_row[7] else None,
     ).model_dump()
 
     entertainment, cinematic, total = _compute_scores(
@@ -295,6 +346,94 @@ async def list_reviews(
     return {"reviews": results, "total": total, "offset": offset, "limit": limit}
 
 
+@router.get("/search")
+async def search_reviews_endpoint(
+    q: str = QueryParam(..., description="Search query"),
+    mode: str = QueryParam("standard", description="'standard' or 'ai'"),
+    limit: int = QueryParam(20, ge=1, le=100)
+):
+    """Dual-mode search for reviews."""
+    from services.gemini import semantic_search
+    AI_SEARCH_MAX_REVIEWS = 150
+
+    def _get_all_reviews(for_ai=False):
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                if for_ai:
+                    cur.execute(f"SELECT {REVIEW_COLUMNS} FROM reviews r JOIN movies m ON r.movie_id = m.id WHERE r.is_deleted = FALSE")
+                    rows = cur.fetchall()
+                    return [_build_review_response(row, conn) for row in rows]
+                else:
+                    cur.execute(f"SELECT COUNT(*) FROM reviews r WHERE r.is_deleted = FALSE")
+                    return cur.fetchone()[0]
+        finally:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+
+    if mode == "ai":
+        total_count = await asyncio.to_thread(_get_all_reviews, for_ai=False)
+        if total_count > AI_SEARCH_MAX_REVIEWS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"AI search is unavailable when review count exceeds {AI_SEARCH_MAX_REVIEWS}. Use standard search."
+            )
+        limit = min(limit, 50)
+        
+        all_reviews = await asyncio.to_thread(_get_all_reviews, for_ai=True)
+        relevant_ids = await semantic_search(q, all_reviews)
+        
+        # Filter and order results based on returned IDs
+        id_set = set(relevant_ids[:limit])
+        results = [r for r in all_reviews if r["id"] in id_set]
+        # Sort results to match the order of relevant_ids
+        id_to_review = {r["id"]: r for r in results}
+        sorted_results = [id_to_review[rid] for rid in relevant_ids[:limit] if rid in id_to_review]
+        
+        return {
+            "results": sorted_results,
+            "mode": "ai",
+            "total": len(sorted_results),
+            "query": q
+        }
+    else:
+        # Standard search (ILIKE on title, overview, review_text)
+        def _standard_search():
+            db_gen = get_db()
+            conn = next(db_gen)
+            try:
+                with conn.cursor() as cur:
+                    search_term = f"%{q}%"
+                    base_from = "FROM reviews r JOIN movies m ON r.movie_id = m.id"
+                    where = "WHERE r.is_deleted = FALSE AND (m.title ILIKE %s OR m.overview ILIKE %s OR r.review_text ILIKE %s)"
+                    
+                    cur.execute(f"SELECT COUNT(*) {base_from} {where}", (search_term, search_term, search_term))
+                    total = cur.fetchone()[0]
+
+                    cur.execute(
+                        f"SELECT {REVIEW_COLUMNS} {base_from} {where} ORDER BY r.created_at DESC LIMIT %s",
+                        (search_term, search_term, search_term, limit)
+                    )
+                    rows = cur.fetchall()
+                    return [_build_review_response(row, conn) for row in rows], total
+            finally:
+                try:
+                    next(db_gen, None)
+                except Exception:
+                    pass
+
+        results, total = await asyncio.to_thread(_standard_search)
+        return {
+            "results": results,
+            "mode": "standard",
+            "total": total,
+            "query": q
+        }
+
+
 @router.get("/{review_id}")
 async def get_review(review_id: int):
     """Get a single review with full movie data, genres, watch history, and computed scores."""
@@ -329,7 +468,7 @@ async def get_review(review_id: int):
 
 
 @router.post("", status_code=201)
-async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin)):
+async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _admin: str = Depends(verify_admin)):
     """Create a new review. Upserts the movie from TMDB first."""
     # 1. Fetch movie details from TMDB
     try:
@@ -339,6 +478,16 @@ async def create_review(body: ReviewCreate, _admin: str = Depends(verify_admin))
 
     # 2. Upsert movie + genres
     movie_id = await asyncio.to_thread(_upsert_movie_sync, movie_data)
+
+    # Trigger background task for palette
+    backdrop_url = body.custom_backdrop_url or movie_data.get("backdrop_path")
+    if backdrop_url and not backdrop_url.startswith('http'):
+        backdrop_url = f"https://image.tmdb.org/t/p/original{backdrop_url}"
+    background_tasks.add_task(
+        _extract_and_save_movie_palette,
+        movie_id=movie_id,
+        backdrop_url=backdrop_url
+    )
 
     # 3. Insert review + watch dates
     def _insert() -> dict:

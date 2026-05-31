@@ -129,3 +129,40 @@ def init_db():
         raise
     finally:
         pool.putconn(conn)
+
+
+async def insert_ai_usage_log(
+    feature: str,
+    query_preview: str,
+    model: str,
+    success: bool,
+    error_message: str | None = None,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    total_tokens: int = 0
+):
+    import asyncio
+    def _insert():
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO ai_usage_logs (
+                        feature, query_preview, model, success, error_message,
+                        prompt_tokens, completion_tokens, total_tokens
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (feature, query_preview, model, success, error_message, prompt_tokens, completion_tokens, total_tokens)
+                )
+            next(db_gen, None)
+        except StopIteration:
+            pass
+        except Exception as e:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            print(f"Failed to insert ai_usage_log: {e}")
+    await asyncio.to_thread(_insert)

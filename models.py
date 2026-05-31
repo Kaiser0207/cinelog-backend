@@ -40,6 +40,7 @@ class MovieDetail(BaseModel):
     cast: list[dict] = []
     directors: list[dict] = []
     writers: list[dict] = []
+    color_palette: Optional[list[str]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +97,7 @@ class MovieInReview(BaseModel):
     release_date: Optional[str] = None
     overview: Optional[str] = None
     genres: list[GenreOut] = []
+    color_palette: Optional[list[str]] = None
 
 
 class ReviewResponse(BaseModel):
