@@ -59,12 +59,23 @@ def extract_palette_from_url(image_url: str) -> list[str] | None:
         sorted_idx  = np.argsort(-counts)
 
         palette = []
+        fallback = []
         for idx in sorted_idx:
             rgb = tuple(centers[idx])
+            hex_color = _rgb_to_hex(rgb)
+            fallback.append(hex_color)
             if _is_quality_color(rgb):
-                palette.append(_rgb_to_hex(rgb))
+                palette.append(hex_color)
             if len(palette) == N_COLORS:
                 break
+
+        # Fallback: Always ensure we return exactly N_COLORS colors if possible.
+        if len(palette) < N_COLORS:
+            for hex_color in fallback:
+                if hex_color not in palette:
+                    palette.append(hex_color)
+                if len(palette) == N_COLORS:
+                    break
 
         if not palette:
             logger.warning("color_analytics: no quality colors found for %s", image_url)

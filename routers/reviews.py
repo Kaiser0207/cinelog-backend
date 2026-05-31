@@ -480,7 +480,7 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
     movie_id = await asyncio.to_thread(_upsert_movie_sync, movie_data)
 
     # Trigger background task for palette
-    backdrop_url = body.custom_backdrop_url or movie_data.get("backdrop_path")
+    backdrop_url = movie_data.get("backdrop_path")
     if backdrop_url and not backdrop_url.startswith('http'):
         backdrop_url = f"https://image.tmdb.org/t/p/original{backdrop_url}"
     background_tasks.add_task(
