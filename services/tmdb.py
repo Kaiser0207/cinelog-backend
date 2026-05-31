@@ -67,8 +67,15 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         resp.raise_for_status()
         data = resp.json()
 
+    TMDB_GENRE_TW_MAP = {
+        28: "動作", 12: "冒險", 16: "動畫", 35: "喜劇", 80: "犯罪",
+        99: "紀錄", 18: "劇情", 10751: "家庭", 14: "奇幻", 36: "歷史",
+        27: "恐怖", 10402: "音樂", 9648: "懸疑", 10749: "愛情", 878: "科幻",
+        10770: "電視電影", 53: "驚悚", 10752: "戰爭", 37: "西部"
+    }
+
     genres = [
-        GenreOut(id=g["id"], name=g["name"])
+        GenreOut(id=g["id"], name=TMDB_GENRE_TW_MAP.get(g["id"], g["name"]))
         for g in data.get("genres", [])
     ]
 
