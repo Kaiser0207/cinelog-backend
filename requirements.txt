@@ -6,3 +6,4 @@ httpx
 google-genai
 pydantic
 python-multipart
+webauthn
