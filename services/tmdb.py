@@ -76,29 +76,35 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
     original_lang = data.get("original_language")
     is_asian = original_lang in asian_langs
 
-    def get_person_name(c):
-        if not is_asian and c.get("original_name"):
-            return c.get("original_name")
-        return c.get("name")
+    credits_data = data.get("credits", {})
+    if not is_asian:
+        # Fetch English credits for non-Asian movies to get English names (e.g. Greek directors -> English)
+        async with httpx.AsyncClient(timeout=15) as client:
+            credits_resp = await client.get(
+                f"{TMDB_BASE_URL}/movie/{tmdb_id}/credits",
+                params={"api_key": TMDB_API_KEY, "language": "en-US"},
+            )
+            if credits_resp.status_code == 200:
+                credits_data = credits_resp.json()
 
-    cast_data = data.get("credits", {}).get("cast", [])[:6]
+    cast_data = credits_data.get("cast", [])[:6]
     cast = [
         {
             "id": c.get("id"),
-            "name": get_person_name(c),
+            "name": c.get("name"),
             "character": c.get("character"),
             "profile_path": c.get("profile_path"),
         }
         for c in cast_data
     ]
 
-    crew_data = data.get("credits", {}).get("crew", [])
+    crew_data = credits_data.get("crew", [])
     directors = [
-        {"id": c.get("id"), "name": get_person_name(c)}
+        {"id": c.get("id"), "name": c.get("name")}
         for c in crew_data if c.get("job") == "Director"
     ]
     writers = [
-        {"id": c.get("id"), "name": get_person_name(c)}
+        {"id": c.get("id"), "name": c.get("name")}
         for c in crew_data if c.get("job") in ("Screenplay", "Writer", "Story")
     ]
 
