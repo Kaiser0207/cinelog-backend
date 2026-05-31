@@ -84,6 +84,20 @@ CREATE TABLE IF NOT EXISTS watch_history (
     review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
     watched_date DATE NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS admin_passkeys (
+    id SERIAL PRIMARY KEY,
+    credential_id TEXT UNIQUE NOT NULL,
+    public_key TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    device_name TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS auth_challenges (
+    challenge TEXT PRIMARY KEY,
+    expires_at TIMESTAMPTZ NOT NULL
+);
 """
 
 
