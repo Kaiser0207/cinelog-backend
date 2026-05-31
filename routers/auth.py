@@ -120,14 +120,16 @@ async def passkey_register_verify(body: RegisterVerifyBody, x_admin_password: st
         import json
         client_data_bytes = base64url_to_bytes(body.response["response"]["clientDataJSON"])
         client_data = json.loads(client_data_bytes)
-        challenge = client_data.get("challenge")
+        challenge_b64url = client_data.get("challenge")
         
-        if not challenge or not _pop_challenge(challenge):
+        if not challenge_b64url or not _pop_challenge(challenge_b64url):
             raise HTTPException(status_code=400, detail="Challenge expired or invalid")
+
+        expected_challenge_bytes = base64url_to_bytes(challenge_b64url)
 
         verification = verify_registration_response(
             credential=body.response,
-            expected_challenge=challenge.encode('utf-8') if isinstance(challenge, str) else challenge,
+            expected_challenge=expected_challenge_bytes,
             expected_origin=RP_EXPECTED_ORIGIN,
             expected_rp_id=RP_ID,
             require_user_verification=True,
@@ -183,10 +185,12 @@ async def passkey_login_verify(body: dict):
         import json
         client_data_bytes = base64url_to_bytes(body.get("response", {}).get("clientDataJSON", ""))
         client_data = json.loads(client_data_bytes)
-        challenge = client_data.get("challenge")
+        challenge_b64url = client_data.get("challenge")
         
-        if not challenge or not _pop_challenge(challenge):
+        if not challenge_b64url or not _pop_challenge(challenge_b64url):
             raise HTTPException(status_code=400, detail="Challenge expired or invalid")
+
+        expected_challenge_bytes = base64url_to_bytes(challenge_b64url)
 
         # Get credential from DB
         credential_id_b64url = body.get("id")
@@ -217,7 +221,7 @@ async def passkey_login_verify(body: dict):
 
         verification = verify_authentication_response(
             credential=body,
-            expected_challenge=challenge.encode('utf-8') if isinstance(challenge, str) else challenge,
+            expected_challenge=expected_challenge_bytes,
             expected_origin=RP_EXPECTED_ORIGIN,
             expected_rp_id=RP_ID,
             credential_public_key=public_key_bytes,
