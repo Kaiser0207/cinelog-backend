@@ -7,3 +7,7 @@ google-genai
 pydantic
 python-multipart
 webauthn
+scikit-learn
+numpy
+Pillow
+requests
