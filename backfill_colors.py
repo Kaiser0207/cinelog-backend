@@ -10,12 +10,12 @@ def run():
     conn = next(db_gen)
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT tmdb_id, backdrop_path, color_palette FROM movies")
+            cur.execute("SELECT tmdb_id, poster_path, color_palette FROM movies")
             rows = cur.fetchall()
             for row in rows:
-                if row["backdrop_path"]:
+                if row["poster_path"]:
                     tmdb_id = row["tmdb_id"]
-                    url = f"{TMDB_IMG_BASE}w780{row['backdrop_path']}"
+                    url = f"{TMDB_IMG_BASE}w500{row['poster_path']}"
                     print(f"Extracting for {tmdb_id} from {url}...")
                     try:
                         colors = extract_palette_from_url(url)

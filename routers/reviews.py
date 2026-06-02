@@ -479,10 +479,10 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
     # 2. Upsert movie + genres
     movie_id = await asyncio.to_thread(_upsert_movie_sync, movie_data)
 
-    # Trigger background task for palette
-    backdrop_url = movie_data.get("backdrop_path")
+    # Trigger background task for palette (using poster as main visual)
+    backdrop_url = movie_data.get("poster_path")
     if backdrop_url and not backdrop_url.startswith('http'):
-        backdrop_url = f"https://image.tmdb.org/t/p/original{backdrop_url}"
+        backdrop_url = f"https://image.tmdb.org/t/p/w500{backdrop_url}"
     background_tasks.add_task(
         _extract_and_save_movie_palette,
         movie_id=movie_id,
