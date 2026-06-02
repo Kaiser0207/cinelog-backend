@@ -16,7 +16,7 @@ def get_pool() -> psycopg2.pool.ThreadedConnectionPool:
     global _pool
     if _pool is None or _pool.closed:
         _pool = psycopg2.pool.ThreadedConnectionPool(
-            minconn=1,
+            minconn=5,
             maxconn=10,
             dsn=DATABASE_URL,
         )

@@ -175,45 +175,91 @@ async def _extract_and_save_movie_palette(movie_id: int, backdrop_url: str):
 # ---------------------------------------------------------------------------
 
 
-def _build_review_responses_batch(rows: list[tuple], conn) -> list[dict]:
-    if not rows:
-        return []
-        
-    review_ids = [r[0] for r in rows]
-    movie_ids = list(set([r[1] for r in rows]))
-    
-    with conn.cursor() as cur:
-        # Fetch movies
-        cur.execute(
-            "SELECT id, title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette FROM movies WHERE id = ANY(%s)",
-            (movie_ids,)
-        )
-        movie_rows = cur.fetchall()
-        movie_map = {m[0]: m for m in movie_rows}
-        
-        # Fetch genres
-        cur.execute(
-            "SELECT mg.movie_id, g.tmdb_genre_id, g.name "
-            "FROM genres g "
-            "JOIN movie_genres mg ON mg.genre_id = g.id "
-            "WHERE mg.movie_id = ANY(%s)",
-            (movie_ids,)
-        )
-        genre_rows = cur.fetchall()
-        genre_map = {mid: [] for mid in movie_ids}
-        for r in genre_rows:
-            genre_map[r[0]].append({"id": r[1], "name": r[2]})
-            
-        # Fetch watch history
-        cur.execute(
-            "SELECT review_id, id, watched_date FROM watch_history WHERE review_id = ANY(%s) ORDER BY watched_date",
-            (review_ids,)
-        )
-        watch_rows = cur.fetchall()
-        watch_map = {rid: [] for rid in review_ids}
-        for r in watch_rows:
-            watch_map[r[0]].append(str(r[2]))
-            
+import logging
+logger = logging.getLogger(__name__)
+
+async def fetch_movies_batch(movie_ids: list[int]) -> dict:
+    import asyncio
+    if not movie_ids:
+        return {}
+    def _fetch():
+        from database import get_db
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette FROM movies WHERE id = ANY(%s)",
+                    (movie_ids,)
+                )
+                movie_rows = cur.fetchall()
+                return {m[0]: m for m in movie_rows}
+        except Exception as e:
+            logger.error(f"fetch_movies_batch failed: {e}")
+            return {}
+        finally:
+            try: next(db_gen, None)
+            except Exception: pass
+    return await asyncio.to_thread(_fetch)
+
+async def fetch_genres_batch(movie_ids: list[int]) -> dict:
+    import asyncio
+    if not movie_ids:
+        return {}
+    def _fetch():
+        from database import get_db
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT mg.movie_id, g.tmdb_genre_id, g.name "
+                    "FROM genres g "
+                    "JOIN movie_genres mg ON mg.genre_id = g.id "
+                    "WHERE mg.movie_id = ANY(%s)",
+                    (movie_ids,)
+                )
+                genre_rows = cur.fetchall()
+                genre_map = {mid: [] for mid in movie_ids}
+                for r in genre_rows:
+                    genre_map[r[0]].append({"id": r[1], "name": r[2]})
+                return genre_map
+        except Exception as e:
+            logger.error(f"fetch_genres_batch failed: {e}")
+            return {}
+        finally:
+            try: next(db_gen, None)
+            except Exception: pass
+    return await asyncio.to_thread(_fetch)
+
+async def fetch_watch_dates_batch(review_ids: list[int]) -> dict:
+    import asyncio
+    if not review_ids:
+        return {}
+    def _fetch():
+        from database import get_db
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT review_id, id, watched_date FROM watch_history WHERE review_id = ANY(%s) ORDER BY watched_date",
+                    (review_ids,)
+                )
+                watch_rows = cur.fetchall()
+                watch_map = {rid: [] for rid in review_ids}
+                for r in watch_rows:
+                    watch_map[r[0]].append(str(r[2]))
+                return watch_map
+        except Exception as e:
+            logger.error(f"fetch_watch_dates_batch failed: {e}")
+            return {}
+        finally:
+            try: next(db_gen, None)
+            except Exception: pass
+    return await asyncio.to_thread(_fetch)
+
+def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_map: dict) -> list[dict]:
     results = []
     for row in rows:
         (
@@ -273,7 +319,6 @@ def _build_review_responses_batch(rows: list[tuple], conn) -> list[dict]:
             "directors_info": directors_info if directors_info else [],
             "writers_info": writers_info if writers_info else [],
         })
-        
     return results
 
 def _build_review_response(row: tuple, conn: Any) -> dict:
@@ -430,8 +475,6 @@ async def list_reviews(
                 cur.execute(select_query, params)
                 rows = cur.fetchall()
 
-                results = _build_review_responses_batch(rows, conn)
-
             next(db_gen, None)
         except StopIteration:
             pass
@@ -442,9 +485,31 @@ async def list_reviews(
                 pass
             raise
 
-        return results, total
+        return rows, total
 
-    results, total = await asyncio.to_thread(_query)
+    rows, total = await asyncio.to_thread(_query)
+    
+    if not rows:
+        return {"reviews": [], "total": 0, "offset": offset, "limit": limit}
+        
+    review_ids = [r[0] for r in rows]
+    movie_ids = list(set([r[1] for r in rows]))
+    
+    import time
+    t0 = time.perf_counter()
+    movie_map, genre_map, watch_map = await asyncio.gather(
+        fetch_movies_batch(movie_ids),
+        fetch_genres_batch(movie_ids),
+        fetch_watch_dates_batch(review_ids)
+    )
+    t1 = time.perf_counter()
+    
+    import os
+    if os.getenv("ENV") == "development":
+        logger.info(f"[PERF] Parallel queries (movies+genres+dates) took {t1-t0:.3f}s")
+        print(f"[PERF] Parallel queries (movies+genres+dates) took {t1-t0:.3f}s")
+        
+    results = assemble_reviews(rows, movie_map, genre_map, watch_map)
     return {"reviews": results, "total": total, "offset": offset, "limit": limit}
 
 
@@ -466,7 +531,7 @@ async def search_reviews_endpoint(
                 if for_ai:
                     cur.execute(f"SELECT {REVIEW_COLUMNS} FROM reviews r JOIN movies m ON r.movie_id = m.id WHERE r.is_deleted = FALSE")
                     rows = cur.fetchall()
-                    return _build_review_responses_batch(rows, conn)
+                    return rows, 0
                 else:
                     cur.execute(f"SELECT COUNT(*) FROM reviews r WHERE r.is_deleted = FALSE")
                     return cur.fetchone()[0]
