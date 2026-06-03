@@ -94,6 +94,15 @@ async def get_recommendations(tmdb_id: int):
         raise HTTPException(status_code=404, detail="Could not fetch recommendations") from exc
 
 
+@router.get("/{tmdb_id}/en")
+async def get_movie_en(tmdb_id: int):
+    """Fetch movie English overview from TMDB."""
+    try:
+        return await tmdb_service.get_movie_overview_en(tmdb_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Movie not found on TMDB") from exc
+
+
 @router.get("/{tmdb_id}")
 async def get_movie(tmdb_id: int):
     """Fetch movie details from TMDB and upsert into DB."""

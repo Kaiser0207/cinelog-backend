@@ -176,3 +176,15 @@ async def get_recommendations(tmdb_id: int) -> list[dict]:
             "vote_average": item.get("vote_average"),
         })
     return results
+
+async def get_movie_overview_en(tmdb_id: int) -> dict[str, str]:
+    """Get english overview for a movie."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.get(
+            f"{TMDB_BASE_URL}/movie/{tmdb_id}",
+            params={"api_key": TMDB_API_KEY, "language": "en-US"},
+        )
+        if resp.status_code != 200:
+            return {"overview": ""}
+        data = resp.json()
+    return {"overview": data.get("overview", "")}
