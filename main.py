@@ -60,8 +60,10 @@ app.include_router(upload.router)
 
 @app.get("/uploads/{filename}")
 async def get_uploaded_file(filename: str):
-    file_path = os.path.join("uploads", filename)
-    if os.path.exists(file_path):
+    # Strip path components to prevent directory traversal
+    safe_filename = os.path.basename(filename)
+    file_path = os.path.join("uploads", safe_filename)
+    if os.path.exists(file_path) and os.path.isfile(file_path):
         return FileResponse(file_path)
     return {"error": "File not found"}
 

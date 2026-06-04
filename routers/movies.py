@@ -1,10 +1,11 @@
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 
 from database import get_db
 from services import tmdb as tmdb_service
+from routers.auth import verify_admin
 
 router = APIRouter(prefix="/api/movies", tags=["movies"])
 
@@ -117,7 +118,7 @@ async def get_movie(tmdb_id: int):
     return details
 
 @router.post("/migrate-zh")
-async def migrate_zh():
+async def migrate_zh(_admin: str = Depends(verify_admin)):
     """Migrate all movies to zh-TW."""
     def _get_all():
         db_gen = get_db()
@@ -147,7 +148,7 @@ async def migrate_zh():
 
 
 @router.post("/migrate-crew")
-async def migrate_crew():
+async def migrate_crew(_admin: str = Depends(verify_admin)):
     """Migrate all existing reviews to include directors_info and writers_info."""
     def _get_reviews_to_update():
         db_gen = get_db()
