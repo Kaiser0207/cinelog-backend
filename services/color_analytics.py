@@ -18,7 +18,7 @@ MIN_SATURATION = 50   # 過濾近灰色（0–255 scale）
 MIN_VALUE      = 20   # 過濾過暗顏色
 MAX_VALUE      = 235  # 過濾過亮顏色（近白）
 N_COLORS       = 5    # 萃取顏色數量
-IMAGE_RESIZE   = (200, 112)  # 縮圖加速，維持 16:9
+IMAGE_RESIZE   = (200, 300)  # 縮圖加速，符合海報 2:3 比例
 
 def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
     return "#{:02X}{:02X}{:02X}".format(*rgb)
@@ -38,7 +38,8 @@ def _is_quality_color(rgb: tuple[int, int, int]) -> bool:
 def extract_palette_from_url(image_url: str) -> list[str] | None:
     """
     從 URL 下載圖片，萃取 top-N 主色調。
-    成功回傳 hex list（長度可能 < N_COLORS，若過濾後不足）。
+    優先選擇高飽和度、中等亮度的「主視覺/特徵色」，而非大面積暗淡背景色。
+    成功回傳 hex list。
     任何錯誤回傳 None，不 raise exception（best-effort）。
     """
     try:
@@ -51,15 +52,38 @@ def extract_palette_from_url(image_url: str) -> list[str] | None:
         pixels = np.array(img).reshape(-1, 3).astype(float)
 
         # KMeans 聚類
-        k = min(N_COLORS * 3, len(pixels))  # 多取幾個，過濾後選 N_COLORS
+        k = min(N_COLORS * 3, len(pixels))  # 多取幾個，以利篩選與排序
         kmeans = KMeans(n_clusters=k, n_init=5, random_state=42)
         kmeans.fit(pixels)
 
-        # 依群集大小排序（最主要的顏色優先）
         labels      = kmeans.labels_
         centers     = kmeans.cluster_centers_.astype(int)
         counts      = np.bincount(labels)
-        sorted_idx  = np.argsort(-counts)
+
+        # 計分邏輯：兼顧「佔比」與「飽和度/明度（視覺顯眼度）」
+        # score = 佔比 + 2.0 * 飽和度 * 明度偏好
+        cluster_scores = []
+        total_pixels = len(pixels)
+        for idx in range(len(centers)):
+            rgb = tuple(centers[idx])
+            r, g, b = rgb
+            v = max(r, g, b)
+            s = (max(r, g, b) - min(r, g, b)) if v > 0 else 0
+
+            size_norm = counts[idx] / total_pixels
+            sat_norm = s / 255.0
+            val_norm = v / 255.0
+
+            # 讓亮度在 0.5 左右（中等亮度）的顏色獲得加權，避免極亮/極暗顏色搶戲
+            brightness_factor = 1.0 - abs(val_norm - 0.5)
+
+            # 綜合計分：加重飽和度與明度係數，使其更具視覺張力
+            score = size_norm + 2.0 * sat_norm * brightness_factor
+            cluster_scores.append((score, idx, rgb))
+
+        # 依分數從高到低排序
+        cluster_scores.sort(key=lambda x: x[0], reverse=True)
+        sorted_idx = [x[1] for x in cluster_scores]
 
         palette = []
         palette_rgbs = []
@@ -75,7 +99,7 @@ def extract_palette_from_url(image_url: str) -> list[str] | None:
             if len(palette) == N_COLORS:
                 break
 
-        # Fallback: Always ensure we return exactly N_COLORS colors if possible.
+        # Fallback: 確保在過濾過度時仍能補足 N_COLORS 個顏色
         if len(palette) < N_COLORS:
             for idx in sorted_idx:
                 rgb = tuple(centers[idx])
