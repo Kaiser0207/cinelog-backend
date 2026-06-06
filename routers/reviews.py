@@ -585,7 +585,7 @@ async def search_reviews_endpoint(
                         (search_term, search_term, search_term, limit)
                     )
                     rows = cur.fetchall()
-                    return _build_review_responses_batch(rows, conn), total
+                    return [_build_review_response(r, conn) for r in rows], total
             finally:
                 try:
                     next(db_gen, None)
