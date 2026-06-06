@@ -5,18 +5,23 @@ import os
 # when running with `uvicorn main:app` from the backend folder.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import logging
+import traceback
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
 from routers import auth, movies, reviews, ai, upload
 from routers import spotify as spotify_router
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from notify import send_discord_alert
 
 load_dotenv()
+
+logger = logging.getLogger("cinelog")
 
 
 @asynccontextmanager
@@ -74,9 +79,43 @@ async def get_uploaded_file(filename: str):
         return FileResponse(file_path)
     return {"error": "File not found"}
 
+@app.get("/health")
+async def health():
+    """Ultra-light liveness probe for keep-alive / uptime monitors.
+
+    Intentionally does NOT touch the database — pinging this every few
+    minutes keeps Render's free instance awake without any DB load.
+    """
+    return {"ok": True}
+
+
 @app.get("/")
 async def root():
     return {"status": "CineLog API is running"}
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Catch genuinely unexpected errors (real 500s).
+
+    Intentional HTTPExceptions (404/403/etc.) are handled by FastAPI's own
+    handlers and never reach here, so this only fires on actual bugs. We
+    push the traceback to Discord (best-effort) and return a clean 500.
+
+    Bonus: because this handler returns a normal response, the CORS
+    middleware still adds its headers — without it, browsers would surface
+    a confusing CORS error instead of the real 500.
+    """
+    tb = traceback.format_exc()
+    logger.error("Unhandled exception on %s %s: %s", request.method, request.url.path, exc)
+    await send_discord_alert(
+        title=f"🔴 API Error: {type(exc).__name__}",
+        description=(
+            f"**{request.method} {request.url.path}**\n"
+            f"```\n{tb[-1500:]}\n```"
+        ),
+    )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 if __name__ == "__main__":
     import uvicorn
