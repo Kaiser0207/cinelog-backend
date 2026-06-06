@@ -574,15 +574,24 @@ async def search_reviews_endpoint(
             try:
                 with conn.cursor() as cur:
                     search_term = f"%{q}%"
+                    title_prefix = f"{q}%"
                     base_from = "FROM reviews r JOIN movies m ON r.movie_id = m.id"
                     where = "WHERE r.is_deleted = FALSE AND (m.title ILIKE %s OR m.overview ILIKE %s OR r.review_text ILIKE %s)"
-                    
+
                     cur.execute(f"SELECT COUNT(*) {base_from} {where}", (search_term, search_term, search_term))
                     total = cur.fetchone()[0]
 
+                    # Relevance: title-starts-with first, then title-contains,
+                    # then plot/review-text matches; newest first within each tier.
+                    order_by = (
+                        "ORDER BY CASE "
+                        "WHEN m.title ILIKE %s THEN 0 "
+                        "WHEN m.title ILIKE %s THEN 1 "
+                        "ELSE 2 END, r.created_at DESC"
+                    )
                     cur.execute(
-                        f"SELECT {REVIEW_COLUMNS} {base_from} {where} ORDER BY r.created_at DESC LIMIT %s",
-                        (search_term, search_term, search_term, limit)
+                        f"SELECT {REVIEW_COLUMNS} {base_from} {where} {order_by} LIMIT %s",
+                        (search_term, search_term, search_term, title_prefix, search_term, limit)
                     )
                     rows = cur.fetchall()
                     return [_build_review_response(r, conn) for r in rows], total
