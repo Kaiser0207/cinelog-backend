@@ -51,7 +51,8 @@ async def _call_gemini_with_logging(
     prompt: str,
     feature: str,
     query_preview: str = "",
-    config: types.GenerateContentConfig | None = None
+    config: types.GenerateContentConfig | None = None,
+    model: str = "gemini-2.0-flash"
 ) -> tuple[str, dict]:
     """
     統一的 Gemini 呼叫入口，自動記錄 token 用量到 ai_usage_logs 表。
@@ -63,7 +64,7 @@ async def _call_gemini_with_logging(
 
     try:
         response = await client.aio.models.generate_content(
-            model="gemini-2.0-flash",
+            model=model,
             contents=prompt,
             config=config,
         )
@@ -86,7 +87,7 @@ async def _call_gemini_with_logging(
             db.insert_ai_usage_log(
                 feature=feature,
                 query_preview=query_preview,
-                model="gemini-2.0-flash",
+                model=model,
                 success=success,
                 error_message=error_msg,
                 **usage
@@ -174,3 +175,31 @@ Maximum 20 results.
     except Exception as exc:
         logger.error("semantic_search failed: %s", exc)
         return []
+
+
+TLDR_SYSTEM_PROMPT = (
+    "你是一位精煉的影評編輯。"
+    "給你一篇電影影評全文，請生成 2-3 句話的精華摘要（TL;DR），"
+    "用繁體中文寫，要抓住影評者的核心觀點、情感與推薦程度。"
+    "語氣要有個性，不要太學術，要像一位有品味的朋友在說話。"
+    "只回傳摘要文字本身，不要加任何前綴如「摘要：」。"
+)
+
+async def generate_tldr(review_text: str, movie_title: str = "") -> str:
+    """Use Gemini Flash Lite to generate a short TL;DR for a review."""
+    prompt = f"電影：{movie_title}\n\n影評全文：\n{review_text[:3000]}"
+    try:
+        config = types.GenerateContentConfig(
+            system_instruction=TLDR_SYSTEM_PROMPT,
+        )
+        response_text, _ = await _call_gemini_with_logging(
+            prompt=prompt,
+            feature="tldr_summary",
+            query_preview=movie_title[:100],
+            config=config,
+            model="gemini-2.0-flash-lite"
+        )
+        return response_text.strip()
+    except Exception as exc:
+        logger.error("generate_tldr failed: %s", exc)
+        raise HTTPException(status_code=503, detail="AI summary unavailable") from exc
