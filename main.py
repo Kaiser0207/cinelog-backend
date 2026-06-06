@@ -15,7 +15,6 @@ from database import init_db
 from routers import auth, movies, reviews, ai, upload
 from routers import spotify as spotify_router
 from fastapi.responses import FileResponse
-import os
 
 load_dotenv()
 
@@ -41,11 +40,19 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS — allow everything for Vercel frontend
+# CORS — explicit origin whitelist (set ALLOWED_ORIGINS in the environment as a
+# comma-separated list, e.g. "https://your-site.vercel.app,http://localhost:5173").
+# allow_credentials is False because auth uses the X-Admin-Password header, not
+# cookies — and a "*" origin combined with credentials is rejected by browsers anyway.
+_allowed_origins = [
+    o.strip()
+    for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
