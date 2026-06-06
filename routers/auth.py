@@ -91,18 +91,12 @@ async def verify_password(body: PasswordBody):
     return {"success": False}
 
 
-def verify_admin(
-    authorization: str = Header(None),
-    x_admin_password: str = Header(None, alias="X-Admin-Password"),
-) -> str:
-    """Dependency: authorize via a Bearer token (preferred) or the legacy
-    X-Admin-Password header (kept for backward compatibility during migration)."""
+def verify_admin(authorization: str = Header(None)) -> str:
+    """Dependency: authorize via a Bearer admin token."""
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         if _token_is_valid(token):
             return "admin"
-    if x_admin_password and _password_matches(x_admin_password):
-        return "admin"
     raise HTTPException(status_code=403, detail="Not authorized")
 
 
@@ -275,9 +269,7 @@ async def passkey_login_verify(body: dict, conn=Depends(get_db)):
             (verification.new_sign_count, pk_id),
         )
 
-    # Return a signed token (preferred). admin_password is kept temporarily for
-    # backward compatibility with older frontends and will be removed later.
-    return {"status": "ok", "token": create_admin_token(), "admin_password": ADMIN_PASSWORD}
+    return {"status": "ok", "token": create_admin_token()}
 
 
 @router.get("/passkey/devices")
