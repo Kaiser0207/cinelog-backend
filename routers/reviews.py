@@ -616,24 +616,28 @@ async def search_reviews_endpoint(
 
 
 @router.get("/featured")
-async def get_featured_review():
-    """Return the single manually-featured review, or null if none is set.
+async def get_featured_reviews():
+    """Return ALL manually-featured reviews for the hero carousel.
 
+    Ordered most-recently-watched first; empty list if none are pinned.
     Declared before /{review_id} so the literal path wins; the int path
     converter would reject "featured" anyway, but this keeps it explicit.
     """
 
-    def _query() -> Optional[dict]:
+    def _query() -> list[dict]:
         db_gen = get_db()
         conn = next(db_gen)
         try:
             with conn.cursor() as cur:
                 cur.execute(
                     f"SELECT {REVIEW_COLUMNS} FROM reviews r "
-                    "WHERE r.is_featured = TRUE AND r.is_deleted = FALSE LIMIT 1"
+                    "LEFT JOIN (SELECT review_id, MAX(watched_date) AS lw "
+                    "FROM watch_history GROUP BY review_id) wh ON wh.review_id = r.id "
+                    "WHERE r.is_featured = TRUE AND r.is_deleted = FALSE "
+                    "ORDER BY wh.lw DESC NULLS LAST, r.created_at DESC"
                 )
-                row = cur.fetchone()
-                result = _build_review_response(row, conn) if row else None
+                rows = cur.fetchall()
+                result = [_build_review_response(row, conn) for row in rows]
             next(db_gen, None)
         except StopIteration:
             pass
@@ -650,10 +654,10 @@ async def get_featured_review():
 
 @router.post("/{review_id}/feature")
 async def toggle_featured(review_id: int, _admin: str = Depends(verify_admin)):
-    """Toggle a review as the single featured 'cover'.
+    """Toggle whether a review is featured on the hero carousel.
 
-    Setting one featured clears any previously featured review (single-cover
-    invariant). Toggling an already-featured review turns featuring off.
+    Multiple reviews may be featured at once — this simply flips the one
+    review's flag; it does not affect any others.
     """
 
     def _toggle() -> dict:
@@ -669,10 +673,10 @@ async def toggle_featured(review_id: int, _admin: str = Depends(verify_admin)):
                 if not row:
                     raise HTTPException(status_code=404, detail="Review not found")
                 new_state = not bool(row[0])
-                # Enforce a single featured review: clear all, then set this one.
-                cur.execute("UPDATE reviews SET is_featured = FALSE WHERE is_featured = TRUE")
-                if new_state:
-                    cur.execute("UPDATE reviews SET is_featured = TRUE WHERE id = %s", (review_id,))
+                cur.execute(
+                    "UPDATE reviews SET is_featured = %s WHERE id = %s",
+                    (new_state, review_id),
+                )
             next(db_gen, None)
         except HTTPException:
             raise
