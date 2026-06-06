@@ -2,8 +2,11 @@ import os
 import json
 import hmac
 import base64
+import hashlib
 import logging
+from datetime import datetime, timedelta, timezone
 
+import jwt
 from dotenv import load_dotenv
 from fastapi import APIRouter, Header, HTTPException, Depends
 from pydantic import BaseModel
@@ -34,6 +37,15 @@ RP_EXPECTED_ORIGIN = os.getenv("RP_EXPECTED_ORIGIN", "http://localhost:5173")
 RP_NAME = "CINEROOMS Admin"
 ADMIN_USER_ID = b"admin_user_001"
 
+# JWT signing key. If JWT_SECRET isn't set, derive a 32-byte key from the admin
+# password — so no extra env var is needed and we still meet HMAC-SHA256's
+# recommended key length. Changing the admin password invalidates tokens (intended).
+JWT_SECRET = os.getenv("JWT_SECRET") or hashlib.sha256(
+    f"cinerooms-jwt:{ADMIN_PASSWORD}".encode("utf-8")
+).digest()
+JWT_ALGO = "HS256"
+JWT_TTL = timedelta(days=7)
+
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
@@ -47,20 +59,51 @@ def _password_matches(candidate: str) -> bool:
     """Constant-time comparison against the configured admin password."""
     if not ADMIN_PASSWORD:
         return False
-    return hmac.compare_digest(candidate, ADMIN_PASSWORD)
+    # Encode to bytes so the comparison works for any character (incl. non-ASCII)
+    # while staying constant-time; hmac.compare_digest on str rejects non-ASCII.
+    return hmac.compare_digest(candidate.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8"))
+
+
+# --- Token auth (preferred) ---
+
+def create_admin_token() -> str:
+    """Issue a short-lived signed admin token."""
+    now = datetime.now(timezone.utc)
+    payload = {"sub": "admin", "iat": now, "exp": now + JWT_TTL}
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
+
+
+def _token_is_valid(token: str) -> bool:
+    if not JWT_SECRET:
+        return False
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+    except jwt.PyJWTError:
+        return False
+    return payload.get("sub") == "admin"
 
 
 @router.post("/verify")
 async def verify_password(body: PasswordBody):
-    """Public endpoint: check if the supplied password matches the admin password."""
-    return {"success": _password_matches(body.password)}
+    """Public endpoint: check the admin password; on success also return a token."""
+    if _password_matches(body.password):
+        return {"success": True, "token": create_admin_token()}
+    return {"success": False}
 
 
-def verify_admin(x_admin_password: str = Header(..., alias="X-Admin-Password")) -> str:
-    """Dependency: raise 403 if the header doesn't match the admin password."""
-    if not _password_matches(x_admin_password):
-        raise HTTPException(status_code=403, detail="Invalid admin password")
-    return x_admin_password
+def verify_admin(
+    authorization: str = Header(None),
+    x_admin_password: str = Header(None, alias="X-Admin-Password"),
+) -> str:
+    """Dependency: authorize via a Bearer token (preferred) or the legacy
+    X-Admin-Password header (kept for backward compatibility during migration)."""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+        if _token_is_valid(token):
+            return "admin"
+    if x_admin_password and _password_matches(x_admin_password):
+        return "admin"
+    raise HTTPException(status_code=403, detail="Not authorized")
 
 
 # --- Challenge Management ---
@@ -232,7 +275,9 @@ async def passkey_login_verify(body: dict, conn=Depends(get_db)):
             (verification.new_sign_count, pk_id),
         )
 
-    return {"status": "ok", "admin_password": ADMIN_PASSWORD}
+    # Return a signed token (preferred). admin_password is kept temporarily for
+    # backward compatibility with older frontends and will be removed later.
+    return {"status": "ok", "token": create_admin_token(), "admin_password": ADMIN_PASSWORD}
 
 
 @router.get("/passkey/devices")
