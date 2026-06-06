@@ -89,6 +89,15 @@ async def health():
     return {"ok": True}
 
 
+@app.get("/__boom")
+async def _boom(key: str = ""):
+    """TEMPORARY: deliberately raise to verify the Discord alert pipeline.
+    Remove after testing. Guarded by a key so it can't be spammed."""
+    if key != "cinerooms-test-9f3a":
+        return {"detail": "nope"}
+    raise RuntimeError("Discord alert test — this is a deliberate test error, not a real bug.")
+
+
 @app.get("/")
 async def root():
     return {"status": "CineLog API is running"}
