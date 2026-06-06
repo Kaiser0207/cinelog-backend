@@ -79,9 +79,13 @@ async def get_uploaded_file(filename: str):
         return FileResponse(file_path)
     return {"error": "File not found"}
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
     """Ultra-light liveness probe for keep-alive / uptime monitors.
+
+    Accepts HEAD as well as GET because most uptime monitors (UptimeRobot,
+    etc.) default to HEAD — a GET-only route answers HEAD with 405 and the
+    monitor wrongly reports the site as down.
 
     Intentionally does NOT touch the database — pinging this every few
     minutes keeps Render's free instance awake without any DB load.
