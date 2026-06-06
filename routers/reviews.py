@@ -436,7 +436,11 @@ async def list_reviews(
         conn = next(db_gen)
         try:
             with conn.cursor() as cur:
-                base_from = "FROM reviews r JOIN movies m ON r.movie_id = m.id"
+                base_from = (
+                    "FROM reviews r JOIN movies m ON r.movie_id = m.id "
+                    "LEFT JOIN (SELECT review_id, MAX(watched_date) AS last_watched "
+                    "FROM watch_history GROUP BY review_id) wh ON wh.review_id = r.id"
+                )
                 where = "WHERE r.is_deleted = FALSE"
                 params: list[Any] = []
 
@@ -455,6 +459,7 @@ async def list_reviews(
 
                 # Sort
                 sort_sql = {
+                    "watched": "wh.last_watched DESC NULLS LAST, r.created_at DESC",
                     "newest": "r.created_at DESC",
                     "rating": (
                         "CASE WHEN r.emotion IS NOT NULL AND r.pacing IS NOT NULL "
@@ -608,6 +613,80 @@ async def search_reviews_endpoint(
             "total": total,
             "query": q
         }
+
+
+@router.get("/featured")
+async def get_featured_review():
+    """Return the single manually-featured review, or null if none is set.
+
+    Declared before /{review_id} so the literal path wins; the int path
+    converter would reject "featured" anyway, but this keeps it explicit.
+    """
+
+    def _query() -> Optional[dict]:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT {REVIEW_COLUMNS} FROM reviews r "
+                    "WHERE r.is_featured = TRUE AND r.is_deleted = FALSE LIMIT 1"
+                )
+                row = cur.fetchone()
+                result = _build_review_response(row, conn) if row else None
+            next(db_gen, None)
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return result
+
+    return await asyncio.to_thread(_query)
+
+
+@router.post("/{review_id}/feature")
+async def toggle_featured(review_id: int, _admin: str = Depends(verify_admin)):
+    """Toggle a review as the single featured 'cover'.
+
+    Setting one featured clears any previously featured review (single-cover
+    invariant). Toggling an already-featured review turns featuring off.
+    """
+
+    def _toggle() -> dict:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT is_featured FROM reviews WHERE id = %s AND is_deleted = FALSE",
+                    (review_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Review not found")
+                new_state = not bool(row[0])
+                # Enforce a single featured review: clear all, then set this one.
+                cur.execute("UPDATE reviews SET is_featured = FALSE WHERE is_featured = TRUE")
+                if new_state:
+                    cur.execute("UPDATE reviews SET is_featured = TRUE WHERE id = %s", (review_id,))
+            next(db_gen, None)
+        except HTTPException:
+            raise
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+            raise
+        return {"is_featured": new_state}
+
+    return await asyncio.to_thread(_toggle)
 
 
 @router.get("/{review_id}")
