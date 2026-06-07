@@ -98,6 +98,16 @@ CREATE TABLE IF NOT EXISTS auth_challenges (
     challenge TEXT PRIMARY KEY,
     expires_at TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS episode_scores (
+    id SERIAL PRIMARY KEY,
+    review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    season_number INTEGER NOT NULL,
+    episode_number INTEGER NOT NULL,
+    score REAL,
+    note TEXT,
+    UNIQUE (review_id, season_number, episode_number)
+);
 """
 
 
@@ -117,7 +127,13 @@ def init_db():
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_related_movies JSONB DEFAULT '[]';",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS directors_info JSONB DEFAULT '[]';",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS writers_info JSONB DEFAULT '[]';",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT FALSE;"
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT FALSE;",
+                # Phase 1: 6th rating dimension (story) + TV/anime support
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS story REAL;",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS media_type TEXT DEFAULT 'movie';",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS is_anime BOOLEAN DEFAULT FALSE;",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_seasons INTEGER;",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_episodes INTEGER;",
             ]
             for stmt in alter_statements:
                 try:

@@ -42,6 +42,7 @@ def _compute_scores(
     acting: float | None,
     cinematography: float | None,
     soundtrack: float | None,
+    story: float | None = None,
 ) -> tuple[float | None, float | None, float | None]:
     """Return (entertainment_score, cinematic_score, total_score) or None if inputs missing."""
     entertainment: float | None = None
@@ -51,9 +52,14 @@ def _compute_scores(
     if emotion is not None and pacing is not None:
         entertainment = _round_half((emotion + pacing) / 2)
     if acting is not None and cinematography is not None and soundtrack is not None:
-        cinematic = _round_half((acting + cinematography + soundtrack) / 3)
+        cine_dims = [acting, cinematography, soundtrack]
+        if story is not None:
+            cine_dims.append(story)
+        cinematic = _round_half(sum(cine_dims) / len(cine_dims))
     if entertainment is not None and cinematic is not None:
-        total = _round_half((entertainment + cinematic) / 2)
+        # 1/3 entertainment + 2/3 cinematic → each of the 6 sub-dimensions
+        # carries an equal 1/6 weight in the total.
+        total = _round_half((entertainment + 2 * cinematic) / 3)
 
     return entertainment, cinematic, total
 
@@ -269,7 +275,7 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             emotion, pacing, acting, cinematography, soundtrack,
             is_deleted, created_at, updated_at,
             cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies,
-            directors_info, writers_info
+            directors_info, writers_info, story
         ) = row
         
         movie_row = movie_map.get(movie_id)
@@ -289,7 +295,7 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
         }
         
         entertainment, cinematic, total = _compute_scores(
-            emotion, pacing, acting, cinematography, soundtrack
+            emotion, pacing, acting, cinematography, soundtrack, story
         )
         
         results.append({
@@ -305,6 +311,7 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             "acting": acting,
             "cinematography": cinematography,
             "soundtrack": soundtrack,
+            "story": story,
             "entertainment_score": entertainment,
             "cinematic_score": cinematic,
             "total_score": total,
@@ -330,7 +337,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         emotion, pacing, acting, cinematography, soundtrack,
         is_deleted, created_at, updated_at,
         cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies,
-        directors_info, writers_info
+        directors_info, writers_info, story
     ) = row
 
     with conn.cursor() as cur:
@@ -374,7 +381,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
     ).model_dump()
 
     entertainment, cinematic, total = _compute_scores(
-        emotion, pacing, acting, cinematography, soundtrack
+        emotion, pacing, acting, cinematography, soundtrack, story
     )
 
     watch_dates = [str(w[1]) for w in watch_rows]
@@ -392,6 +399,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         acting=acting,
         cinematography=cinematography,
         soundtrack=soundtrack,
+        story=story,
         entertainment_score=entertainment,
         cinematic_score=cinematic,
         total_score=total,
@@ -419,7 +427,7 @@ REVIEW_COLUMNS = (
     "r.emotion, r.pacing, r.acting, r.cinematography, r.soundtrack, "
     "r.is_deleted, r.created_at, r.updated_at, "
     "r.cast_info, r.ai_recommendation, r.custom_backdrop_url, r.ai_related_movies, "
-    "r.directors_info, r.writers_info"
+    "r.directors_info, r.writers_info, r.story"
 )
 
 
@@ -466,7 +474,9 @@ async def list_reviews(
                         "CASE WHEN r.emotion IS NOT NULL AND r.pacing IS NOT NULL "
                         "AND r.acting IS NOT NULL AND r.cinematography IS NOT NULL "
                         "AND r.soundtrack IS NOT NULL THEN "
-                        "((r.emotion + r.pacing) / 2.0 + (r.acting + r.cinematography + r.soundtrack) / 3.0) / 2.0 "
+                        "((r.emotion + r.pacing) / 2.0 + 2.0 * "
+                        "((r.acting + r.cinematography + r.soundtrack + COALESCE(r.story, 0)) "
+                        "/ (CASE WHEN r.story IS NULL THEN 3.0 ELSE 4.0 END))) / 3.0 "
                         "ELSE 0 END DESC"
                     ),
                     "title": "m.title ASC",
@@ -769,10 +779,10 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                     INSERT INTO reviews (
                         movie_id, review_text, review_font,
                         spotify_track_id, spotify_track_name, spotify_artist_name,
-                        emotion, pacing, acting, cinematography, soundtrack,
+                        emotion, pacing, acting, cinematography, soundtrack, story,
                         cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies,
                         directors_info, writers_info
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -787,6 +797,7 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                         body.acting,
                         body.cinematography,
                         body.soundtrack,
+                        body.story,
                         json.dumps(body.cast_info) if body.cast_info else json.dumps(movie_data.get("cast", [])),
                         body.ai_recommendation,
                         body.custom_backdrop_url,
@@ -887,6 +898,7 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                     "acting": body.acting,
                     "cinematography": body.cinematography,
                     "soundtrack": body.soundtrack,
+                    "story": body.story,
                     "ai_recommendation": body.ai_recommendation,
                     "custom_backdrop_url": body.custom_backdrop_url,
                     "ai_related_movies": json.dumps(body.ai_related_movies) if body.ai_related_movies is not None else None,

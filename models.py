@@ -59,6 +59,7 @@ class ReviewCreate(BaseModel):
     acting: Optional[float] = Field(None, ge=0, le=10)
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
+    story: Optional[float] = Field(None, ge=0, le=10)
     watch_dates: list[str] = []
     cast_info: list[dict] = []
     directors_info: list[dict] = []
@@ -79,6 +80,7 @@ class ReviewUpdate(BaseModel):
     acting: Optional[float] = Field(None, ge=0, le=10)
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
+    story: Optional[float] = Field(None, ge=0, le=10)
     ai_recommendation: Optional[str] = None
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
@@ -113,6 +115,7 @@ class ReviewResponse(BaseModel):
     acting: Optional[float] = None
     cinematography: Optional[float] = None
     soundtrack: Optional[float] = None
+    story: Optional[float] = None
     entertainment_score: Optional[float] = None
     cinematic_score: Optional[float] = None
     total_score: Optional[float] = None
@@ -147,6 +150,7 @@ class AIScores(BaseModel):
     acting: float = Field(..., ge=0, le=10)
     cinematography: float = Field(..., ge=0, le=10)
     soundtrack: float = Field(..., ge=0, le=10)
+    story: float = Field(..., ge=0, le=10)
     recommendation: Optional[str] = None
     related_movies: list[str] = []
 
