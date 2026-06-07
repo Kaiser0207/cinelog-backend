@@ -98,6 +98,29 @@ CREATE TABLE IF NOT EXISTS auth_challenges (
     challenge TEXT PRIMARY KEY,
     expires_at TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS episode_scores (
+    id SERIAL PRIMARY KEY,
+    review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    season_number INTEGER NOT NULL,
+    episode_number INTEGER NOT NULL,
+    score REAL,
+    note TEXT,
+    UNIQUE (review_id, season_number, episode_number)
+);
+
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+    id            BIGSERIAL PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    feature       TEXT NOT NULL,
+    query_preview TEXT,
+    prompt_tokens INT NOT NULL DEFAULT 0,
+    completion_tokens INT NOT NULL DEFAULT 0,
+    total_tokens  INT NOT NULL DEFAULT 0,
+    model         TEXT NOT NULL,
+    success       BOOLEAN NOT NULL DEFAULT TRUE,
+    error_message TEXT
+);
 """
 
 
@@ -117,7 +140,22 @@ def init_db():
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_related_movies JSONB DEFAULT '[]';",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS directors_info JSONB DEFAULT '[]';",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS writers_info JSONB DEFAULT '[]';",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT FALSE;"
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT FALSE;",
+                # Phase 1: 6th rating dimension (story) + TV/anime support
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS story REAL;",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS media_type TEXT DEFAULT 'movie';",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS is_anime BOOLEAN DEFAULT FALSE;",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_seasons INTEGER;",
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_episodes INTEGER;",
+                # Per-season episode counts snapshot, so the detail page can draw
+                # a full IMDb-style grid (incl. unrated episodes as blanks).
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS seasons JSONB DEFAULT '[]';",
+                # Series/anime use a single manual overall score (no 6-dim) plus
+                # per-season review text + soundtrack blocks.
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS overall_score REAL;",
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS season_reviews JSONB DEFAULT '[]';",
+                # Phase 2: dominant-color palette extracted from the TMDB backdrop.
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS color_palette JSONB DEFAULT NULL;",
             ]
             for stmt in alter_statements:
                 try:

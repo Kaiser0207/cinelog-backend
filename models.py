@@ -20,11 +20,23 @@ class MovieSearchResult(BaseModel):
     genre_ids: list[int] = []
     backdrops: list[str] = []
     cast: list[dict] = []
+    # 'movie' | 'tv'. is_anime = Animation genre + Japanese origin.
+    media_type: str = "movie"
+    is_anime: bool = False
 
 
 class GenreOut(BaseModel):
     id: int
     name: str
+
+
+class SeasonOut(BaseModel):
+    season_number: int
+    name: Optional[str] = None
+    episode_count: int = 0
+    air_date: Optional[str] = None
+    poster_path: Optional[str] = None
+    overview: Optional[str] = None
 
 
 class MovieDetail(BaseModel):
@@ -41,14 +53,40 @@ class MovieDetail(BaseModel):
     directors: list[dict] = []
     writers: list[dict] = []
     color_palette: Optional[list[str]] = None
+    # TV / anime support
+    media_type: str = "movie"
+    is_anime: bool = False
+    number_of_seasons: Optional[int] = None
+    number_of_episodes: Optional[int] = None
+    seasons: list[SeasonOut] = []
 
 
 # ---------------------------------------------------------------------------
 # Reviews
 # ---------------------------------------------------------------------------
 
+class EpisodeScore(BaseModel):
+    season_number: int
+    episode_number: int
+    score: Optional[float] = Field(None, ge=0, le=10)
+    note: Optional[str] = None
+
+
+class SeasonReview(BaseModel):
+    """Per-season block for series/anime: its own write-up + soundtrack."""
+    season_number: int
+    review_text: Optional[str] = None
+    spotify_track_id: Optional[str] = None
+    spotify_track_name: Optional[str] = None
+    spotify_artist_name: Optional[str] = None
+
+
 class ReviewCreate(BaseModel):
     tmdb_id: int
+    media_type: Optional[str] = "movie"  # 'movie' | 'tv'
+    # Series/anime use a single overall score instead of the 6 movie dimensions.
+    overall_score: Optional[float] = Field(None, ge=0, le=10)
+    season_reviews: list[SeasonReview] = []
     review_text: Optional[str] = None
     review_font: Optional[str] = "Outfit"
     spotify_track_id: Optional[str] = None
@@ -59,6 +97,7 @@ class ReviewCreate(BaseModel):
     acting: Optional[float] = Field(None, ge=0, le=10)
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
+    story: Optional[float] = Field(None, ge=0, le=10)
     watch_dates: list[str] = []
     cast_info: list[dict] = []
     directors_info: list[dict] = []
@@ -66,6 +105,7 @@ class ReviewCreate(BaseModel):
     ai_recommendation: Optional[str] = None
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
+    episode_scores: list[EpisodeScore] = []
 
 
 class ReviewUpdate(BaseModel):
@@ -79,6 +119,7 @@ class ReviewUpdate(BaseModel):
     acting: Optional[float] = Field(None, ge=0, le=10)
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
+    story: Optional[float] = Field(None, ge=0, le=10)
     ai_recommendation: Optional[str] = None
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
@@ -86,6 +127,9 @@ class ReviewUpdate(BaseModel):
     directors_info: list[dict] = []
     writers_info: list[dict] = []
     watch_dates: Optional[list[str]] = None
+    episode_scores: Optional[list[EpisodeScore]] = None
+    overall_score: Optional[float] = Field(None, ge=0, le=10)
+    season_reviews: Optional[list[SeasonReview]] = None
 
 
 class MovieInReview(BaseModel):
@@ -98,6 +142,11 @@ class MovieInReview(BaseModel):
     overview: Optional[str] = None
     genres: list[GenreOut] = []
     color_palette: Optional[list[str]] = None
+    media_type: str = "movie"
+    is_anime: bool = False
+    number_of_seasons: Optional[int] = None
+    number_of_episodes: Optional[int] = None
+    seasons: list[SeasonOut] = []
 
 
 class ReviewResponse(BaseModel):
@@ -113,6 +162,7 @@ class ReviewResponse(BaseModel):
     acting: Optional[float] = None
     cinematography: Optional[float] = None
     soundtrack: Optional[float] = None
+    story: Optional[float] = None
     entertainment_score: Optional[float] = None
     cinematic_score: Optional[float] = None
     total_score: Optional[float] = None
@@ -127,6 +177,9 @@ class ReviewResponse(BaseModel):
     ai_recommendation: Optional[str] = None
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
+    episode_scores: list[dict] = []
+    overall_score: Optional[float] = None
+    season_reviews: list[dict] = []
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +200,7 @@ class AIScores(BaseModel):
     acting: float = Field(..., ge=0, le=10)
     cinematography: float = Field(..., ge=0, le=10)
     soundtrack: float = Field(..., ge=0, le=10)
+    story: float = Field(..., ge=0, le=10)
     recommendation: Optional[str] = None
     related_movies: list[str] = []
 
