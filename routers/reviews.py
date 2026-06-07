@@ -507,8 +507,9 @@ async def list_reviews(
     limit: int = QueryParam(5, ge=1, le=100),
     sort: str = QueryParam("newest"),
     genre: Optional[str] = QueryParam(None),
+    media: Optional[str] = QueryParam(None, description="'movie' | 'tv' | 'anime'"),
 ):
-    """Paginated, sorted, genre-filtered list of reviews (excludes soft-deleted)."""
+    """Paginated, sorted, genre/media-filtered list of reviews (excludes soft-deleted)."""
 
     def _query() -> tuple[list[dict], int]:
         db_gen = get_db()
@@ -530,6 +531,14 @@ async def list_reviews(
                     )
                     where += " AND g.name = %s"
                     params.append(genre)
+
+                # Media filter — anime wins over the plain movie/tv split.
+                if media == "movie":
+                    where += " AND m.media_type = 'movie' AND COALESCE(m.is_anime, FALSE) = FALSE"
+                elif media == "tv":
+                    where += " AND m.media_type = 'tv' AND COALESCE(m.is_anime, FALSE) = FALSE"
+                elif media == "anime":
+                    where += " AND COALESCE(m.is_anime, FALSE) = TRUE"
 
                 # Count
                 count_params = list(params)
