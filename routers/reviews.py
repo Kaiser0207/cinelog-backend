@@ -319,7 +319,37 @@ async def fetch_watch_dates_batch(review_ids: list[int]) -> dict:
             except Exception: pass
     return await asyncio.to_thread(_fetch)
 
-def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_map: dict) -> list[dict]:
+async def fetch_episode_scores_batch(review_ids: list[int]) -> dict:
+    import asyncio
+    if not review_ids:
+        return {}
+    def _fetch():
+        from database import get_db
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT review_id, season_number, episode_number, score, note FROM episode_scores "
+                    "WHERE review_id = ANY(%s) ORDER BY season_number, episode_number",
+                    (review_ids,)
+                )
+                rows = cur.fetchall()
+                m = {rid: [] for rid in review_ids}
+                for r in rows:
+                    m[r[0]].append({"season_number": r[1], "episode_number": r[2], "score": r[3], "note": r[4]})
+                return m
+        except Exception as e:
+            logger.error(f"fetch_episode_scores_batch failed: {e}")
+            return {}
+        finally:
+            try: next(db_gen, None)
+            except Exception: pass
+    return await asyncio.to_thread(_fetch)
+
+
+def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_map: dict, episode_map: dict | None = None) -> list[dict]:
+    episode_map = episode_map or {}
     results = []
     for row in rows:
         (
@@ -376,6 +406,7 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             "story": story,
             "overall_score": overall_score,
             "season_reviews": season_reviews if season_reviews else [],
+            "episode_scores": episode_map.get(review_id, []),
             "entertainment_score": entertainment,
             "cinematic_score": cinematic,
             "total_score": total,
@@ -562,6 +593,7 @@ async def list_reviews(
                     "newest": "r.created_at DESC",
                     "rating": (
                         "COALESCE(r.overall_score, "
+                        "(SELECT AVG(es.score) FROM episode_scores es WHERE es.review_id = r.id), "
                         "CASE WHEN r.emotion IS NOT NULL AND r.pacing IS NOT NULL "
                         "AND r.acting IS NOT NULL AND r.cinematography IS NOT NULL "
                         "AND r.soundtrack IS NOT NULL THEN "
@@ -604,19 +636,20 @@ async def list_reviews(
     
     import time
     t0 = time.perf_counter()
-    movie_map, genre_map, watch_map = await asyncio.gather(
+    movie_map, genre_map, watch_map, episode_map = await asyncio.gather(
         fetch_movies_batch(movie_ids),
         fetch_genres_batch(movie_ids),
-        fetch_watch_dates_batch(review_ids)
+        fetch_watch_dates_batch(review_ids),
+        fetch_episode_scores_batch(review_ids),
     )
     t1 = time.perf_counter()
-    
+
     import os
     if os.getenv("ENV") == "development":
-        logger.info(f"[PERF] Parallel queries (movies+genres+dates) took {t1-t0:.3f}s")
-        print(f"[PERF] Parallel queries (movies+genres+dates) took {t1-t0:.3f}s")
-        
-    results = assemble_reviews(rows, movie_map, genre_map, watch_map)
+        logger.info(f"[PERF] Parallel queries (movies+genres+dates+episodes) took {t1-t0:.3f}s")
+        print(f"[PERF] Parallel queries (movies+genres+dates+episodes) took {t1-t0:.3f}s")
+
+    results = assemble_reviews(rows, movie_map, genre_map, watch_map, episode_map)
     return {"reviews": results, "total": total, "offset": offset, "limit": limit}
 
 
@@ -1000,7 +1033,6 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                     "cast_info": json.dumps(cast_to_save) if cast_to_save else None,
                     "directors_info": json.dumps(body.directors_info) if body.directors_info else None,
                     "writers_info": json.dumps(body.writers_info) if body.writers_info else None,
-                    "overall_score": body.overall_score,
                     "season_reviews": json.dumps([s.model_dump() for s in body.season_reviews]) if body.season_reviews is not None else None,
                 }
 
@@ -1009,8 +1041,10 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                         fields.append(f"{col} = %s")
                         values.append(val)
 
-                if not fields:
-                    raise HTTPException(status_code=400, detail="No fields to update")
+                # overall_score is always written (incl. NULL) so a series can
+                # switch back to the auto season-average total on edit.
+                fields.append("overall_score = %s")
+                values.append(body.overall_score)
 
                 fields.append("updated_at = NOW()")
                 values.append(review_id)
