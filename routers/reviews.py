@@ -5,7 +5,7 @@ import json
 import math
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam, BackgroundTasks, Request
 
 from database import get_db
 from models import (
@@ -19,6 +19,7 @@ from models import (
 from routers.auth import verify_admin
 from services import tmdb as tmdb_service
 from services.color_analytics import extract_palette_from_url
+from ratelimit import check_rate_limit, client_ip
 import logging
 
 logger = logging.getLogger(__name__)
@@ -520,6 +521,7 @@ async def list_reviews(
 
 @router.get("/search")
 async def search_reviews_endpoint(
+    request: Request,
     q: str = QueryParam(..., description="Search query"),
     mode: str = QueryParam("standard", description="'standard' or 'ai'"),
     limit: int = QueryParam(20, ge=1, le=100)
@@ -547,6 +549,12 @@ async def search_reviews_endpoint(
                 pass
 
     if mode == "ai":
+        # Public endpoint → protect the Gemini free-tier quota from spam/bots.
+        if not check_rate_limit(client_ip(request)):
+            raise HTTPException(
+                status_code=429,
+                detail="AI 搜尋太頻繁，請稍候約一分鐘再試，或改用一般搜尋。",
+            )
         total_count = await asyncio.to_thread(_get_all_reviews, for_ai=False)
         if total_count > AI_SEARCH_MAX_REVIEWS:
             raise HTTPException(
