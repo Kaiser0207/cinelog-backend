@@ -108,6 +108,19 @@ CREATE TABLE IF NOT EXISTS episode_scores (
     note TEXT,
     UNIQUE (review_id, season_number, episode_number)
 );
+
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+    id            BIGSERIAL PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    feature       TEXT NOT NULL,
+    query_preview TEXT,
+    prompt_tokens INT NOT NULL DEFAULT 0,
+    completion_tokens INT NOT NULL DEFAULT 0,
+    total_tokens  INT NOT NULL DEFAULT 0,
+    model         TEXT NOT NULL,
+    success       BOOLEAN NOT NULL DEFAULT TRUE,
+    error_message TEXT
+);
 """
 
 
@@ -141,6 +154,8 @@ def init_db():
                 # per-season review text + soundtrack blocks.
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS overall_score REAL;",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS season_reviews JSONB DEFAULT '[]';",
+                # Phase 2: dominant-color palette extracted from the TMDB backdrop.
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS color_palette JSONB DEFAULT NULL;",
             ]
             for stmt in alter_statements:
                 try:
