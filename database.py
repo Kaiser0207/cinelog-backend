@@ -137,6 +137,10 @@ def init_db():
                 # Per-season episode counts snapshot, so the detail page can draw
                 # a full IMDb-style grid (incl. unrated episodes as blanks).
                 "ALTER TABLE movies ADD COLUMN IF NOT EXISTS seasons JSONB DEFAULT '[]';",
+                # Series/anime use a single manual overall score (no 6-dim) plus
+                # per-season review text + soundtrack blocks.
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS overall_score REAL;",
+                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS season_reviews JSONB DEFAULT '[]';",
             ]
             for stmt in alter_statements:
                 try:

@@ -328,13 +328,13 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             emotion, pacing, acting, cinematography, soundtrack,
             is_deleted, created_at, updated_at,
             cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies,
-            directors_info, writers_info, story
+            directors_info, writers_info, story, overall_score, season_reviews
         ) = row
-        
+
         movie_row = movie_map.get(movie_id)
         genres = genre_map.get(movie_id, [])
         watch_dates = watch_map.get(review_id, [])
-        
+
         movie = {
             "tmdb_id": movie_row[7] if movie_row else 0,
             "title": movie_row[1] if movie_row else "",
@@ -352,10 +352,14 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             "seasons": movie_row[13] if movie_row and len(movie_row) > 13 and movie_row[13] else [],
         }
         
-        entertainment, cinematic, total = _compute_scores(
-            emotion, pacing, acting, cinematography, soundtrack, story
-        )
-        
+        if movie.get("media_type") == "tv":
+            # Series/anime: single manual overall score, no 6-dim breakdown.
+            entertainment, cinematic, total = None, None, overall_score
+        else:
+            entertainment, cinematic, total = _compute_scores(
+                emotion, pacing, acting, cinematography, soundtrack, story
+            )
+
         results.append({
             "id": review_id,
             "movie": movie,
@@ -370,6 +374,8 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             "cinematography": cinematography,
             "soundtrack": soundtrack,
             "story": story,
+            "overall_score": overall_score,
+            "season_reviews": season_reviews if season_reviews else [],
             "entertainment_score": entertainment,
             "cinematic_score": cinematic,
             "total_score": total,
@@ -395,7 +401,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         emotion, pacing, acting, cinematography, soundtrack,
         is_deleted, created_at, updated_at,
         cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies,
-        directors_info, writers_info, story
+        directors_info, writers_info, story, overall_score, season_reviews
     ) = row
 
     with conn.cursor() as cur:
@@ -449,9 +455,12 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         seasons=_mcol(12, []) or [],
     ).model_dump()
 
-    entertainment, cinematic, total = _compute_scores(
-        emotion, pacing, acting, cinematography, soundtrack, story
-    )
+    if movie.get("media_type") == "tv":
+        entertainment, cinematic, total = None, None, overall_score
+    else:
+        entertainment, cinematic, total = _compute_scores(
+            emotion, pacing, acting, cinematography, soundtrack, story
+        )
 
     watch_dates = [str(w[1]) for w in watch_rows]
 
@@ -484,6 +493,8 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         directors_info=directors_info if directors_info else [],
         writers_info=writers_info if writers_info else [],
         episode_scores=episode_scores,
+        overall_score=overall_score,
+        season_reviews=season_reviews if season_reviews else [],
     ).model_dump()
 
 
@@ -497,7 +508,7 @@ REVIEW_COLUMNS = (
     "r.emotion, r.pacing, r.acting, r.cinematography, r.soundtrack, "
     "r.is_deleted, r.created_at, r.updated_at, "
     "r.cast_info, r.ai_recommendation, r.custom_backdrop_url, r.ai_related_movies, "
-    "r.directors_info, r.writers_info, r.story"
+    "r.directors_info, r.writers_info, r.story, r.overall_score, r.season_reviews"
 )
 
 
@@ -550,13 +561,14 @@ async def list_reviews(
                     "watched": "wh.last_watched DESC NULLS LAST, r.created_at DESC",
                     "newest": "r.created_at DESC",
                     "rating": (
+                        "COALESCE(r.overall_score, "
                         "CASE WHEN r.emotion IS NOT NULL AND r.pacing IS NOT NULL "
                         "AND r.acting IS NOT NULL AND r.cinematography IS NOT NULL "
                         "AND r.soundtrack IS NOT NULL THEN "
                         "((r.emotion + r.pacing) / 2.0 + 2.0 * "
                         "((r.acting + r.cinematography + r.soundtrack + COALESCE(r.story, 0)) "
                         "/ (CASE WHEN r.story IS NULL THEN 3.0 ELSE 4.0 END))) / 3.0 "
-                        "ELSE 0 END DESC"
+                        "ELSE 0 END) DESC"
                     ),
                     "title": "m.title ASC",
                 }
@@ -860,8 +872,8 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                         spotify_track_id, spotify_track_name, spotify_artist_name,
                         emotion, pacing, acting, cinematography, soundtrack, story,
                         cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies,
-                        directors_info, writers_info
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        directors_info, writers_info, overall_score, season_reviews
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -883,6 +895,8 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                         json.dumps(body.ai_related_movies) if body.ai_related_movies else '[]',
                         json.dumps(body.directors_info) if body.directors_info else json.dumps(movie_data.get("directors", [])),
                         json.dumps(body.writers_info) if body.writers_info else json.dumps(movie_data.get("writers", [])),
+                        body.overall_score,
+                        json.dumps([s.model_dump() for s in body.season_reviews]) if body.season_reviews else '[]',
                     ),
                 )
                 review_id: int = cur.fetchone()[0]
@@ -986,6 +1000,8 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                     "cast_info": json.dumps(cast_to_save) if cast_to_save else None,
                     "directors_info": json.dumps(body.directors_info) if body.directors_info else None,
                     "writers_info": json.dumps(body.writers_info) if body.writers_info else None,
+                    "overall_score": body.overall_score,
+                    "season_reviews": json.dumps([s.model_dump() for s in body.season_reviews]) if body.season_reviews is not None else None,
                 }
 
                 for col, val in field_map.items():

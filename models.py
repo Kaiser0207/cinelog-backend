@@ -72,9 +72,21 @@ class EpisodeScore(BaseModel):
     note: Optional[str] = None
 
 
+class SeasonReview(BaseModel):
+    """Per-season block for series/anime: its own write-up + soundtrack."""
+    season_number: int
+    review_text: Optional[str] = None
+    spotify_track_id: Optional[str] = None
+    spotify_track_name: Optional[str] = None
+    spotify_artist_name: Optional[str] = None
+
+
 class ReviewCreate(BaseModel):
     tmdb_id: int
     media_type: Optional[str] = "movie"  # 'movie' | 'tv'
+    # Series/anime use a single overall score instead of the 6 movie dimensions.
+    overall_score: Optional[float] = Field(None, ge=0, le=10)
+    season_reviews: list[SeasonReview] = []
     review_text: Optional[str] = None
     review_font: Optional[str] = "Outfit"
     spotify_track_id: Optional[str] = None
@@ -116,6 +128,8 @@ class ReviewUpdate(BaseModel):
     writers_info: list[dict] = []
     watch_dates: Optional[list[str]] = None
     episode_scores: Optional[list[EpisodeScore]] = None
+    overall_score: Optional[float] = Field(None, ge=0, le=10)
+    season_reviews: Optional[list[SeasonReview]] = None
 
 
 class MovieInReview(BaseModel):
@@ -164,6 +178,8 @@ class ReviewResponse(BaseModel):
     ai_related_movies: list[str] = []
     custom_backdrop_url: Optional[str] = None
     episode_scores: list[dict] = []
+    overall_score: Optional[float] = None
+    season_reviews: list[dict] = []
 
 
 # ---------------------------------------------------------------------------
