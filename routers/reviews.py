@@ -19,7 +19,7 @@ from models import (
 from routers.auth import verify_admin
 from services import tmdb as tmdb_service
 from services.color_analytics import extract_palette_from_url
-from ratelimit import check_rate_limit, client_ip
+from ratelimit import check_rate_limit, check_global_rate_limit, client_ip
 import logging
 
 logger = logging.getLogger(__name__)
@@ -550,7 +550,9 @@ async def search_reviews_endpoint(
 
     if mode == "ai":
         # Public endpoint → protect the Gemini free-tier quota from spam/bots.
-        if not check_rate_limit(client_ip(request)):
+        # Per-IP limit for honest users + a global backstop that holds even if
+        # X-Forwarded-For is spoofed to dodge the per-IP bucket.
+        if not check_rate_limit(client_ip(request)) or not check_global_rate_limit():
             raise HTTPException(
                 status_code=429,
                 detail="AI 搜尋太頻繁，請稍候約一分鐘再試，或改用一般搜尋。",

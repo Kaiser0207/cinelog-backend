@@ -18,7 +18,14 @@ from collections import defaultdict, deque
 _WINDOW = float(os.getenv("AI_SEARCH_RATE_WINDOW", "60"))
 _MAX = int(os.getenv("AI_SEARCH_RATE_LIMIT", "5"))
 
+# Backstop across ALL callers combined — defends the quota even if the per-IP
+# limit is bypassed by rotating spoofed X-Forwarded-For headers (the leftmost
+# XFF value is set by the client and therefore cannot be fully trusted).
+_GLOBAL_WINDOW = float(os.getenv("AI_SEARCH_GLOBAL_WINDOW", "60"))
+_GLOBAL_MAX = int(os.getenv("AI_SEARCH_GLOBAL_LIMIT", "30"))
+
 _hits: dict[str, deque] = defaultdict(deque)
+_global_hits: deque = deque()
 _lock = threading.Lock()
 
 
@@ -45,4 +52,18 @@ def check_rate_limit(ip: str, *, max_requests: int = _MAX, window: float = _WIND
         if len(_hits) > 5000:
             for k in [k for k, v in _hits.items() if not v]:
                 _hits.pop(k, None)
+        return True
+
+
+def check_global_rate_limit(*, max_requests: int = _GLOBAL_MAX, window: float = _GLOBAL_WINDOW) -> bool:
+    """Sliding-window cap across every caller combined. The per-IP limiter gives
+    good UX for honest users; this guarantees the Gemini quota can't be drained
+    by an attacker rotating spoofed X-Forwarded-For headers."""
+    now = time.monotonic()
+    with _lock:
+        while _global_hits and now - _global_hits[0] > window:
+            _global_hits.popleft()
+        if len(_global_hits) >= max_requests:
+            return False
+        _global_hits.append(now)
         return True
