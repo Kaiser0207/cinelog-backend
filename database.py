@@ -134,6 +134,9 @@ def init_db():
                 "ALTER TABLE movies ADD COLUMN IF NOT EXISTS is_anime BOOLEAN DEFAULT FALSE;",
                 "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_seasons INTEGER;",
                 "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_episodes INTEGER;",
+                # Per-season episode counts snapshot, so the detail page can draw
+                # a full IMDb-style grid (incl. unrated episodes as blanks).
+                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS seasons JSONB DEFAULT '[]';",
             ]
             for stmt in alter_statements:
                 try:

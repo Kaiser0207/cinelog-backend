@@ -1,4 +1,5 @@
 import asyncio
+import json
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Depends
@@ -16,18 +17,26 @@ def _upsert_movie_and_genres(movie_data: dict[str, Any]) -> int:
     conn = next(db_gen)
     try:
         with conn.cursor() as cur:
-            # Upsert movie
+            # Upsert movie (also TV/anime: media_type + season/episode counts)
             cur.execute(
                 """
-                INSERT INTO movies (tmdb_id, title, runtime, backdrop_path, poster_path, release_date, overview)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO movies (
+                    tmdb_id, title, runtime, backdrop_path, poster_path, release_date, overview,
+                    media_type, is_anime, number_of_seasons, number_of_episodes, seasons
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tmdb_id) DO UPDATE SET
                     title = EXCLUDED.title,
                     runtime = EXCLUDED.runtime,
                     backdrop_path = EXCLUDED.backdrop_path,
                     poster_path = EXCLUDED.poster_path,
                     release_date = EXCLUDED.release_date,
-                    overview = EXCLUDED.overview
+                    overview = EXCLUDED.overview,
+                    media_type = EXCLUDED.media_type,
+                    is_anime = EXCLUDED.is_anime,
+                    number_of_seasons = EXCLUDED.number_of_seasons,
+                    number_of_episodes = EXCLUDED.number_of_episodes,
+                    seasons = EXCLUDED.seasons
                 RETURNING id
                 """,
                 (
@@ -36,8 +45,13 @@ def _upsert_movie_and_genres(movie_data: dict[str, Any]) -> int:
                     movie_data.get("runtime"),
                     movie_data.get("backdrop_path"),
                     movie_data.get("poster_path"),
-                    movie_data.get("release_date"),
+                    movie_data.get("release_date") or None,
                     movie_data.get("overview"),
+                    movie_data.get("media_type", "movie"),
+                    movie_data.get("is_anime", False),
+                    movie_data.get("number_of_seasons"),
+                    movie_data.get("number_of_episodes"),
+                    json.dumps(movie_data.get("seasons", [])),
                 ),
             )
             movie_id: int = cur.fetchone()[0]
@@ -80,8 +94,8 @@ def _upsert_movie_and_genres(movie_data: dict[str, Any]) -> int:
 
 @router.get("/search")
 async def search_movies(query: str = Query(..., min_length=1)):
-    """Search TMDB for movies."""
-    results = await tmdb_service.search_movies(query)
+    """Search TMDB across movies AND TV (each result tagged media_type/is_anime)."""
+    results = await tmdb_service.search_multi(query)
     return results
 
 
@@ -105,12 +119,12 @@ async def get_movie_en(tmdb_id: int):
 
 
 @router.get("/{tmdb_id}")
-async def get_movie(tmdb_id: int):
-    """Fetch movie details from TMDB and upsert into DB."""
+async def get_movie(tmdb_id: int, media_type: str = Query("movie")):
+    """Fetch movie/TV details from TMDB and upsert into DB."""
     try:
-        details = await tmdb_service.get_movie_details(tmdb_id)
+        details = await tmdb_service.get_media_details(tmdb_id, media_type)
     except Exception as exc:
-        raise HTTPException(status_code=404, detail="Movie not found on TMDB") from exc
+        raise HTTPException(status_code=404, detail="Title not found on TMDB") from exc
 
     # Upsert in a thread since psycopg2 is synchronous
     movie_id = await asyncio.to_thread(_upsert_movie_and_genres, details)

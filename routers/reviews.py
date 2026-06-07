@@ -76,15 +76,23 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO movies (tmdb_id, title, runtime, backdrop_path, poster_path, release_date, overview)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO movies (
+                    tmdb_id, title, runtime, backdrop_path, poster_path, release_date, overview,
+                    media_type, is_anime, number_of_seasons, number_of_episodes, seasons
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tmdb_id) DO UPDATE SET
                     title = EXCLUDED.title,
                     runtime = EXCLUDED.runtime,
                     backdrop_path = EXCLUDED.backdrop_path,
                     poster_path = EXCLUDED.poster_path,
                     release_date = EXCLUDED.release_date,
-                    overview = EXCLUDED.overview
+                    overview = EXCLUDED.overview,
+                    media_type = EXCLUDED.media_type,
+                    is_anime = EXCLUDED.is_anime,
+                    number_of_seasons = EXCLUDED.number_of_seasons,
+                    number_of_episodes = EXCLUDED.number_of_episodes,
+                    seasons = EXCLUDED.seasons
                 RETURNING id
                 """,
                 (
@@ -93,8 +101,13 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
                     movie_data.get("runtime"),
                     movie_data.get("backdrop_path"),
                     movie_data.get("poster_path"),
-                    movie_data.get("release_date"),
+                    movie_data.get("release_date") or None,
                     movie_data.get("overview"),
+                    movie_data.get("media_type", "movie"),
+                    movie_data.get("is_anime", False),
+                    movie_data.get("number_of_seasons"),
+                    movie_data.get("number_of_episodes"),
+                    json.dumps(movie_data.get("seasons", [])),
                 ),
             )
             movie_id: int = cur.fetchone()[0]
@@ -129,6 +142,45 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
         raise
 
     return movie_id
+
+
+def _ep_field(ep: Any, name: str):
+    """Read a field from an EpisodeScore that may be a pydantic model or a dict."""
+    return getattr(ep, name) if hasattr(ep, name) else ep.get(name)
+
+
+def _save_episode_scores(cur, review_id: int, episode_scores) -> None:
+    """Replace a review's per-episode scores. Empty cells (no score and no note)
+    are dropped so the heatmap only stores rated episodes."""
+    cur.execute("DELETE FROM episode_scores WHERE review_id = %s", (review_id,))
+    for ep in episode_scores or []:
+        season = _ep_field(ep, "season_number")
+        episode = _ep_field(ep, "episode_number")
+        score = _ep_field(ep, "score")
+        note = _ep_field(ep, "note")
+        if season is None or episode is None:
+            continue
+        if score is None and not note:
+            continue
+        cur.execute(
+            "INSERT INTO episode_scores (review_id, season_number, episode_number, score, note) "
+            "VALUES (%s, %s, %s, %s, %s) "
+            "ON CONFLICT (review_id, season_number, episode_number) DO UPDATE SET "
+            "score = EXCLUDED.score, note = EXCLUDED.note",
+            (review_id, season, episode, score, note),
+        )
+
+
+def _fetch_episode_scores(cur, review_id: int) -> list[dict]:
+    cur.execute(
+        "SELECT season_number, episode_number, score, note FROM episode_scores "
+        "WHERE review_id = %s ORDER BY season_number, episode_number",
+        (review_id,),
+    )
+    return [
+        {"season_number": r[0], "episode_number": r[1], "score": r[2], "note": r[3]}
+        for r in cur.fetchall()
+    ]
 
 
 async def _extract_and_save_movie_palette(movie_id: int, backdrop_url: str):
@@ -196,7 +248,8 @@ async def fetch_movies_batch(movie_ids: list[int]) -> dict:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette FROM movies WHERE id = ANY(%s)",
+                    "SELECT id, title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette, "
+                    "media_type, is_anime, number_of_seasons, number_of_episodes, seasons FROM movies WHERE id = ANY(%s)",
                     (movie_ids,)
                 )
                 movie_rows = cur.fetchall()
@@ -292,6 +345,11 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             "overview": movie_row[6] if movie_row else None,
             "genres": genres,
             "color_palette": movie_row[8] if movie_row and len(movie_row) > 8 and movie_row[8] else None,
+            "media_type": movie_row[9] if movie_row and len(movie_row) > 9 and movie_row[9] else "movie",
+            "is_anime": bool(movie_row[10]) if movie_row and len(movie_row) > 10 else False,
+            "number_of_seasons": movie_row[11] if movie_row and len(movie_row) > 11 else None,
+            "number_of_episodes": movie_row[12] if movie_row and len(movie_row) > 12 else None,
+            "seasons": movie_row[13] if movie_row and len(movie_row) > 13 and movie_row[13] else [],
         }
         
         entertainment, cinematic, total = _compute_scores(
@@ -342,7 +400,8 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
 
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette FROM movies WHERE id = %s",
+            "SELECT title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette, "
+            "media_type, is_anime, number_of_seasons, number_of_episodes, seasons FROM movies WHERE id = %s",
             (movie_id,),
         )
         movie_row = cur.fetchone()
@@ -366,7 +425,12 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         )
         watch_rows = cur.fetchall()
 
+        episode_scores = _fetch_episode_scores(cur, review_id)
+
     genres = [GenreOut(id=g[0], name=g[1]).model_dump() for g in genre_rows]
+
+    def _mcol(idx, default=None):
+        return movie_row[idx] if movie_row and len(movie_row) > idx and movie_row[idx] is not None else default
 
     movie = MovieInReview(
         tmdb_id=movie_row[6] if movie_row else 0,
@@ -378,6 +442,11 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         overview=movie_row[5] if movie_row else None,
         genres=genres,
         color_palette=movie_row[7] if movie_row and movie_row[7] else None,
+        media_type=_mcol(8, "movie"),
+        is_anime=bool(_mcol(9, False)),
+        number_of_seasons=_mcol(10),
+        number_of_episodes=_mcol(11),
+        seasons=_mcol(12, []) or [],
     ).model_dump()
 
     entertainment, cinematic, total = _compute_scores(
@@ -414,6 +483,7 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         custom_backdrop_url=custom_backdrop_url,
         directors_info=directors_info if directors_info else [],
         writers_info=writers_info if writers_info else [],
+        episode_scores=episode_scores,
     ).model_dump()
 
 
@@ -748,12 +818,12 @@ async def get_review(review_id: int):
 
 @router.post("", status_code=201)
 async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _admin: str = Depends(verify_admin)):
-    """Create a new review. Upserts the movie from TMDB first."""
-    # 1. Fetch movie details from TMDB
+    """Create a new review. Upserts the movie/TV title from TMDB first."""
+    # 1. Fetch movie/TV details from TMDB
     try:
-        movie_data = await tmdb_service.get_movie_details(body.tmdb_id)
+        movie_data = await tmdb_service.get_media_details(body.tmdb_id, body.media_type or "movie")
     except Exception as exc:
-        raise HTTPException(status_code=404, detail="Movie not found on TMDB") from exc
+        raise HTTPException(status_code=404, detail="Title not found on TMDB") from exc
 
     # 2. Upsert movie + genres
     movie_id = await asyncio.to_thread(_upsert_movie_sync, movie_data)
@@ -813,6 +883,8 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                         "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s)",
                         (review_id, wd),
                     )
+
+                _save_episode_scores(cur, review_id, body.episode_scores)
 
                 # Fetch full review
                 cur.execute(
@@ -933,6 +1005,9 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                             "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s)",
                             (review_id, wd),
                         )
+
+                if body.episode_scores is not None:
+                    _save_episode_scores(cur, review_id, body.episode_scores)
 
                 cur.execute(
                     f"SELECT {REVIEW_COLUMNS} FROM reviews r WHERE r.id = %s",

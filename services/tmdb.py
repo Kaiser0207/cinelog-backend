@@ -4,13 +4,37 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
-from models import MovieSearchResult, MovieDetail, GenreOut
+from models import MovieSearchResult, MovieDetail, GenreOut, SeasonOut
 
 load_dotenv()
 
 TMDB_API_KEY = os.getenv("TMDB_API_KEY", "")
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
+
+# Movie genre ids → 繁中. TV uses a partly different set (10759 動作冒險, 10765
+# 科幻奇幻, etc.); 16 (動畫) is shared, which is all anime detection needs.
+TMDB_GENRE_TW_MAP = {
+    28: "動作", 12: "冒險", 16: "動畫", 35: "喜劇", 80: "犯罪",
+    99: "紀錄", 18: "劇情", 10751: "家庭", 14: "奇幻", 36: "歷史",
+    27: "恐怖", 10402: "音樂", 9648: "懸疑", 10749: "愛情", 878: "科幻",
+    10770: "電視電影", 53: "驚悚", 10752: "戰爭", 37: "西部",
+}
+TMDB_TV_GENRE_TW_MAP = {
+    10759: "動作冒險", 16: "動畫", 35: "喜劇", 80: "犯罪", 99: "紀錄",
+    18: "劇情", 10751: "家庭", 10762: "兒童", 9648: "懸疑", 10763: "新聞",
+    10764: "實境", 10765: "科幻奇幻", 10766: "肥皂劇", 10767: "脫口秀",
+    10768: "戰爭政治", 37: "西部",
+}
+
+ANIMATION_GENRE_ID = 16
+
+
+def detect_anime(genre_ids, origin_country=None, original_language=None) -> bool:
+    """Anime = Animation genre AND Japanese origin (per the user's rule)."""
+    has_animation = ANIMATION_GENRE_ID in (genre_ids or [])
+    is_japanese = ("JP" in (origin_country or [])) or (original_language == "ja")
+    return bool(has_animation and is_japanese)
 
 
 def poster_url(path: str | None, size: str = "w500") -> str | None:
@@ -67,17 +91,11 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         resp.raise_for_status()
         data = resp.json()
 
-    TMDB_GENRE_TW_MAP = {
-        28: "動作", 12: "冒險", 16: "動畫", 35: "喜劇", 80: "犯罪",
-        99: "紀錄", 18: "劇情", 10751: "家庭", 14: "奇幻", 36: "歷史",
-        27: "恐怖", 10402: "音樂", 9648: "懸疑", 10749: "愛情", 878: "科幻",
-        10770: "電視電影", 53: "驚悚", 10752: "戰爭", 37: "西部"
-    }
-
     genres = [
         GenreOut(id=g["id"], name=TMDB_GENRE_TW_MAP.get(g["id"], g["name"]))
         for g in data.get("genres", [])
     ]
+    genre_ids = [g["id"] for g in data.get("genres", [])]
 
     asian_langs = {"zh", "ja", "ko", "th", "hi", "vi", "ms", "id", "cn"}
     original_lang = data.get("original_language")
@@ -152,6 +170,8 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         backdrops=backdrops,
         directors=directors,
         writers=writers,
+        media_type="movie",
+        is_anime=detect_anime(genre_ids, original_language=original_lang),
     )
     return detail.model_dump()
 
@@ -188,3 +208,175 @@ async def get_movie_overview_en(tmdb_id: int) -> dict[str, str]:
             return {"overview": ""}
         data = resp.json()
     return {"overview": data.get("overview", "")}
+
+
+# ---------------------------------------------------------------------------
+# TV / anime
+# ---------------------------------------------------------------------------
+
+async def search_multi(query: str) -> list[dict[str, Any]]:
+    """Search TMDB across movies AND TV. Each result is tagged with media_type
+    ('movie'/'tv') and is_anime. People results are dropped."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.get(
+            f"{TMDB_BASE_URL}/search/multi",
+            params={"api_key": TMDB_API_KEY, "query": query, "page": 1, "language": "zh-TW"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    results: list[dict[str, Any]] = []
+    for item in data.get("results", []):
+        media_type = item.get("media_type")
+        if media_type not in ("movie", "tv"):
+            continue
+        title = item.get("title") or item.get("name") or ""
+        release_date = item.get("release_date") or item.get("first_air_date")
+        genre_ids = item.get("genre_ids", [])
+        is_anime = detect_anime(
+            genre_ids,
+            origin_country=item.get("origin_country"),
+            original_language=item.get("original_language"),
+        )
+        results.append(
+            MovieSearchResult(
+                tmdb_id=item["id"],
+                title=title,
+                poster_path=item.get("poster_path"),
+                backdrop_path=item.get("backdrop_path"),
+                release_date=release_date,
+                overview=item.get("overview"),
+                genre_ids=genre_ids,
+                media_type=media_type,
+                is_anime=is_anime,
+            ).model_dump()
+        )
+        if len(results) >= 10:
+            break
+    return results
+
+
+async def get_tv_details(tmdb_id: int) -> dict[str, Any]:
+    """Fetch full TV-series details from TMDB, mapped onto the MovieDetail shape
+    (title=name, release_date=first_air_date, runtime=episode runtime) plus
+    season/episode counts and a per-season breakdown for the heatmap grid."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.get(
+            f"{TMDB_BASE_URL}/tv/{tmdb_id}",
+            params={
+                "api_key": TMDB_API_KEY,
+                "append_to_response": "credits,images,translations",
+                "language": "zh-TW",
+                "include_image_language": "en,null",
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    genres = [
+        GenreOut(id=g["id"], name=TMDB_TV_GENRE_TW_MAP.get(g["id"], g["name"]))
+        for g in data.get("genres", [])
+    ]
+    genre_ids = [g["id"] for g in data.get("genres", [])]
+
+    origin_country = data.get("origin_country") or []
+    original_lang = data.get("original_language")
+    is_anime = detect_anime(genre_ids, origin_country, original_lang)
+    is_asian = original_lang in {"zh", "ja", "ko", "th", "hi", "vi", "ms", "id", "cn"}
+
+    credits_data = data.get("credits", {})
+    if not is_asian:
+        async with httpx.AsyncClient(timeout=15) as client:
+            credits_resp = await client.get(
+                f"{TMDB_BASE_URL}/tv/{tmdb_id}/credits",
+                params={"api_key": TMDB_API_KEY, "language": "en-US"},
+            )
+            if credits_resp.status_code == 200:
+                credits_data = credits_resp.json()
+
+    cast = [
+        {
+            "id": c.get("id"),
+            "name": c.get("name"),
+            "character": c.get("character"),
+            "profile_path": c.get("profile_path"),
+        }
+        for c in credits_data.get("cast", [])[:6]
+    ]
+
+    # TV has no single "director" — creators are the closest equivalent.
+    directors = [
+        {"id": c.get("id"), "name": c.get("name")}
+        for c in data.get("created_by", [])
+    ]
+    crew_data = credits_data.get("crew", [])
+    writers = [
+        {"id": c.get("id"), "name": c.get("name")}
+        for c in crew_data if c.get("job") in ("Writer", "Story", "Screenplay")
+    ]
+
+    backdrops = [
+        b.get("file_path")
+        for b in data.get("images", {}).get("backdrops", [])[:10]
+        if b.get("file_path")
+    ]
+
+    overview = data.get("overview")
+    final_title = data.get("name", "")
+    if not is_asian:
+        for t in data.get("translations", {}).get("translations", []):
+            if t.get("iso_639_1") == "en":
+                tdata = t.get("data", {})
+                if not overview:
+                    overview = tdata.get("overview", "")
+                en_title = tdata.get("name", "")
+                if en_title:
+                    final_title = en_title
+                break
+        if final_title == data.get("name", "") and data.get("original_name"):
+            final_title = data.get("original_name")
+
+    # Per-season breakdown — skip "Season 0" (specials) for the heatmap.
+    seasons = [
+        SeasonOut(
+            season_number=s.get("season_number"),
+            name=s.get("name"),
+            episode_count=s.get("episode_count", 0),
+            air_date=s.get("air_date"),
+            poster_path=s.get("poster_path"),
+            overview=s.get("overview"),
+        )
+        for s in data.get("seasons", [])
+        if s.get("season_number", 0) >= 1 and s.get("episode_count", 0) > 0
+    ]
+
+    episode_run_time = data.get("episode_run_time") or []
+    runtime = episode_run_time[0] if episode_run_time else None
+
+    detail = MovieDetail(
+        tmdb_id=data["id"],
+        title=final_title,
+        poster_path=data.get("poster_path"),
+        backdrop_path=data.get("backdrop_path"),
+        release_date=data.get("first_air_date"),
+        overview=overview,
+        runtime=runtime,
+        genres=genres,
+        cast=cast,
+        backdrops=backdrops,
+        directors=directors,
+        writers=writers,
+        media_type="tv",
+        is_anime=is_anime,
+        number_of_seasons=data.get("number_of_seasons"),
+        number_of_episodes=data.get("number_of_episodes"),
+        seasons=seasons,
+    )
+    return detail.model_dump()
+
+
+async def get_media_details(tmdb_id: int, media_type: str = "movie") -> dict[str, Any]:
+    """Dispatch to the movie or TV detail fetcher based on media_type."""
+    if media_type == "tv":
+        return await get_tv_details(tmdb_id)
+    return await get_movie_details(tmdb_id)
