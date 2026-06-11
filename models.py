@@ -215,3 +215,47 @@ class SpotifyTrack(BaseModel):
     artist: str
     album_art_url: Optional[str] = None
     preview_url: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Suggestions (visitor "推薦箱" — visitors recommend a title for Kaiser)
+# ---------------------------------------------------------------------------
+
+class SuggestionCreate(BaseModel):
+    title: str
+    tmdb_id: Optional[int] = None
+    media_type: Optional[str] = "movie"  # 'movie' | 'tv'
+    poster_path: Optional[str] = None
+    note: Optional[str] = None
+    submitter_name: Optional[str] = None
+
+
+class SuggestionResponse(BaseModel):
+    id: int
+    title: str
+    tmdb_id: Optional[int] = None
+    media_type: str = "movie"
+    poster_path: Optional[str] = None
+    note: Optional[str] = None
+    submitter_name: Optional[str] = None
+    status: str = "new"  # 'new' | 'adopted' | 'dismissed'
+    created_at: Optional[datetime] = None
+
+
+class SuggestionStatusUpdate(BaseModel):
+    status: str  # 'new' | 'adopted' | 'dismissed'
+
+
+# ---------------------------------------------------------------------------
+# Reactions (emoji reactions on a review — anonymous, one per visitor/review)
+# ---------------------------------------------------------------------------
+
+class ReactionCreate(BaseModel):
+    emoji: str
+    client_id: str
+
+
+class ReactionSummary(BaseModel):
+    counts: dict[str, int] = {}
+    total: int = 0
+    your_reaction: Optional[str] = None

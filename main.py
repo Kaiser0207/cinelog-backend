@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
-from routers import auth, movies, reviews, ai, upload
+from routers import auth, movies, reviews, ai, upload, suggestions, reactions
 from routers import spotify as spotify_router
 from fastapi.responses import FileResponse, JSONResponse
 from notify import send_discord_alert
@@ -69,6 +69,8 @@ app.include_router(reviews.router)
 app.include_router(ai.router)
 app.include_router(spotify_router.router)
 app.include_router(upload.router)
+app.include_router(suggestions.router)
+app.include_router(reactions.router)
 
 @app.get("/uploads/{filename}")
 async def get_uploaded_file(filename: str):

@@ -121,6 +121,28 @@ CREATE TABLE IF NOT EXISTS ai_usage_logs (
     success       BOOLEAN NOT NULL DEFAULT TRUE,
     error_message TEXT
 );
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    id SERIAL PRIMARY KEY,
+    tmdb_id INTEGER,
+    title TEXT NOT NULL,
+    media_type TEXT DEFAULT 'movie',
+    poster_path TEXT,
+    note TEXT,
+    submitter_name TEXT,
+    submitter_ip TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS review_reactions (
+    id SERIAL PRIMARY KEY,
+    review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    emoji TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (review_id, client_id)
+);
 """
 
 
