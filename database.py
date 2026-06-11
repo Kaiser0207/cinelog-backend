@@ -1,4 +1,6 @@
 import os
+from contextlib import contextmanager
+
 import psycopg2
 import psycopg2.pool
 import psycopg2.extras
@@ -25,6 +27,29 @@ def get_pool() -> psycopg2.pool.ThreadedConnectionPool:
 
 def get_db():
     """Yield a connection from the pool. Auto-commits on success, rolls back on error."""
+    pool = get_pool()
+    conn = pool.getconn()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        pool.putconn(conn)
+
+
+@contextmanager
+def db_conn():
+    """Context-manager form of get_db() with identical commit/rollback/return
+    semantics, so handlers can write:
+
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute(...)
+
+    instead of the manual ``next(get_db())`` + try/except/StopIteration dance.
+    A raised exception (including HTTPException) rolls back and propagates.
+    """
     pool = get_pool()
     conn = pool.getconn()
     try:

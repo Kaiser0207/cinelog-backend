@@ -13,7 +13,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi import Query as QueryParam
 
-from database import get_db
+from database import db_conn
 from models import SuggestionCreate, SuggestionResponse, SuggestionStatusUpdate
 from notify import send_discord_alert
 from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
@@ -66,30 +66,17 @@ async def create_suggestion(
     media_type = body.media_type if body.media_type in ("movie", "tv") else "movie"
 
     def _insert() -> dict:
-        db_gen = get_db()
-        conn = next(db_gen)
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    f"""
-                    INSERT INTO suggestions
-                        (tmdb_id, title, media_type, poster_path, note, submitter_name, submitter_ip)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    RETURNING {_COLS}
-                    """,
-                    (body.tmdb_id, title, media_type, body.poster_path, note, name, ip),
-                )
-                result = _row_to_suggestion(cur.fetchone())
-            next(db_gen, None)
-        except StopIteration:
-            pass
-        except Exception:
-            try:
-                next(db_gen, None)
-            except Exception:
-                pass
-            raise
-        return result
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"""
+                INSERT INTO suggestions
+                    (tmdb_id, title, media_type, poster_path, note, submitter_name, submitter_ip)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING {_COLS}
+                """,
+                (body.tmdb_id, title, media_type, body.poster_path, note, name, ip),
+            )
+            return _row_to_suggestion(cur.fetchone())
 
     suggestion = await asyncio.to_thread(_insert)
 
@@ -113,28 +100,15 @@ async def list_suggestions(
         raise HTTPException(status_code=400, detail="Invalid status filter")
 
     def _query() -> list[dict]:
-        db_gen = get_db()
-        conn = next(db_gen)
-        try:
-            with conn.cursor() as cur:
-                if status:
-                    cur.execute(
-                        f"SELECT {_COLS} FROM suggestions WHERE status = %s ORDER BY created_at DESC",
-                        (status,),
-                    )
-                else:
-                    cur.execute(f"SELECT {_COLS} FROM suggestions ORDER BY created_at DESC")
-                rows = [_row_to_suggestion(r) for r in cur.fetchall()]
-            next(db_gen, None)
-        except StopIteration:
-            pass
-        except Exception:
-            try:
-                next(db_gen, None)
-            except Exception:
-                pass
-            raise
-        return rows
+        with db_conn() as conn, conn.cursor() as cur:
+            if status:
+                cur.execute(
+                    f"SELECT {_COLS} FROM suggestions WHERE status = %s ORDER BY created_at DESC",
+                    (status,),
+                )
+            else:
+                cur.execute(f"SELECT {_COLS} FROM suggestions ORDER BY created_at DESC")
+            return [_row_to_suggestion(r) for r in cur.fetchall()]
 
     return await asyncio.to_thread(_query)
 
@@ -150,27 +124,13 @@ async def update_suggestion_status(
         raise HTTPException(status_code=400, detail="Invalid status")
 
     def _update() -> dict | None:
-        db_gen = get_db()
-        conn = next(db_gen)
-        result: dict | None = None
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    f"UPDATE suggestions SET status = %s WHERE id = %s RETURNING {_COLS}",
-                    (body.status, suggestion_id),
-                )
-                row = cur.fetchone()
-                result = _row_to_suggestion(row) if row else None
-            next(db_gen, None)
-        except StopIteration:
-            pass
-        except Exception:
-            try:
-                next(db_gen, None)
-            except Exception:
-                pass
-            raise
-        return result
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE suggestions SET status = %s WHERE id = %s RETURNING {_COLS}",
+                (body.status, suggestion_id),
+            )
+            row = cur.fetchone()
+            return _row_to_suggestion(row) if row else None
 
     updated = await asyncio.to_thread(_update)
     if updated is None:
@@ -183,23 +143,9 @@ async def delete_suggestion(suggestion_id: int, _admin: str = Depends(verify_adm
     """Admin-only: remove a suggestion from the inbox."""
 
     def _delete() -> int:
-        db_gen = get_db()
-        conn = next(db_gen)
-        deleted = 0
-        try:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM suggestions WHERE id = %s", (suggestion_id,))
-                deleted = cur.rowcount
-            next(db_gen, None)
-        except StopIteration:
-            pass
-        except Exception:
-            try:
-                next(db_gen, None)
-            except Exception:
-                pass
-            raise
-        return deleted
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM suggestions WHERE id = %s", (suggestion_id,))
+            return cur.rowcount
 
     if await asyncio.to_thread(_delete) == 0:
         raise HTTPException(status_code=404, detail="Suggestion not found")
