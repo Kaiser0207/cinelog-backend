@@ -27,7 +27,7 @@ router = APIRouter(prefix="/api/reviews", tags=["reactions"])
 
 # Fixed palette — only these emoji are accepted, so the table can't be used
 # as free-form text storage.
-ALLOWED_EMOJI = ["👍", "❤️", "😂", "😮", "😢", "🔥"]
+ALLOWED_EMOJI = ["😍", "😂", "🥵", "😑", "😭", "💩"]
 _ALLOWED = set(ALLOWED_EMOJI)
 
 
