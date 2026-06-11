@@ -13,10 +13,11 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
 from database import get_db
 from models import ReactionCreate, ReactionSummary
+from notify import send_discord_alert
 from ratelimit import check_rate_limit, client_ip
 
 logger = logging.getLogger(__name__)
@@ -73,7 +74,9 @@ async def get_reactions(review_id: int, client_id: str | None = None):
 
 
 @router.post("/{review_id}/reactions", response_model=ReactionSummary)
-async def set_reaction(review_id: int, body: ReactionCreate, request: Request):
+async def set_reaction(
+    review_id: int, body: ReactionCreate, request: Request, background_tasks: BackgroundTasks
+):
     """Public: set / switch / toggle-off this visitor's reaction on a review."""
     if not check_rate_limit(client_ip(request), max_requests=30, window=60):
         raise HTTPException(status_code=429, detail="太快了，請稍候再試。")
@@ -89,10 +92,15 @@ async def set_reaction(review_id: int, body: ReactionCreate, request: Request):
         conn = next(db_gen)
         try:
             with conn.cursor() as cur:
-                # Guard against reacting to a non-existent review (FK would 500).
-                cur.execute("SELECT 1 FROM reviews WHERE id = %s", (review_id,))
-                if cur.fetchone() is None:
+                # Resolve the movie title (also guards against a missing review).
+                cur.execute(
+                    "SELECT m.title FROM reviews r JOIN movies m ON m.id = r.movie_id WHERE r.id = %s",
+                    (review_id,),
+                )
+                title_row = cur.fetchone()
+                if title_row is None:
                     raise HTTPException(status_code=404, detail="Review not found")
+                movie_title = title_row[0]
 
                 cur.execute(
                     "SELECT emoji FROM review_reactions WHERE review_id = %s AND client_id = %s",
@@ -104,19 +112,22 @@ async def set_reaction(review_id: int, body: ReactionCreate, request: Request):
                         "INSERT INTO review_reactions (review_id, emoji, client_id) VALUES (%s, %s, %s)",
                         (review_id, body.emoji, client_id),
                     )
+                    action = "added"
                 elif existing[0] == body.emoji:
                     # Same emoji again → toggle off.
                     cur.execute(
                         "DELETE FROM review_reactions WHERE review_id = %s AND client_id = %s",
                         (review_id, client_id),
                     )
+                    action = "removed"
                 else:
                     # Switch to the new emoji.
                     cur.execute(
                         "UPDATE review_reactions SET emoji = %s WHERE review_id = %s AND client_id = %s",
                         (body.emoji, review_id, client_id),
                     )
-                result = _summarize(cur, review_id, client_id)
+                    action = "switched"
+                summary = _summarize(cur, review_id, client_id)
             next(db_gen, None)
         except StopIteration:
             pass
@@ -126,6 +137,16 @@ async def set_reaction(review_id: int, body: ReactionCreate, request: Request):
             except Exception:
                 pass
             raise
-        return result
+        return {"summary": summary, "action": action, "title": movie_title}
 
-    return await asyncio.to_thread(_apply)
+    result = await asyncio.to_thread(_apply)
+
+    # Ping Discord only when a reaction is set/changed (not when toggled off).
+    if result["action"] in ("added", "switched"):
+        background_tasks.add_task(
+            send_discord_alert,
+            title="👍 新的影評表情",
+            description=f"有人在《{result['title']}》按了 {body.emoji}",
+        )
+
+    return result["summary"]
