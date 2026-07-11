@@ -28,7 +28,23 @@ def get_pool() -> psycopg2.pool.ThreadedConnectionPool:
 def get_db():
     """Yield a connection from the pool. Auto-commits on success, rolls back on error."""
     pool = get_pool()
-    conn = pool.getconn()
+    max_retries = 3
+    conn = None
+    
+    for _ in range(max_retries):
+        conn = pool.getconn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            break
+        except (psycopg2.OperationalError, psycopg2.InterfaceError, psycopg2.DatabaseError):
+            # Connection is dead, throw it away
+            pool.putconn(conn, close=True)
+            conn = None
+
+    if conn is None:
+        raise Exception("Failed to get a valid database connection from pool.")
+
     try:
         yield conn
         conn.commit()
