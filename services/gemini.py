@@ -16,9 +16,18 @@ logger = logging.getLogger(__name__)
 
 load_dotenv()
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+_client: genai.Client | None = None
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+
+def _get_client() -> genai.Client:
+    """Create the Gemini client only when an AI feature is actually used."""
+    global _client
+    if _client is None:
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY is not configured")
+        _client = genai.Client(api_key=api_key)
+    return _client
 
 SYSTEM_PROMPT = (
     "You are a professional film critic with an edgy, modern, and cinematic perspective.\n"
@@ -63,7 +72,7 @@ async def _call_gemini_with_logging(
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     try:
-        response = await client.aio.models.generate_content(
+        response = await _get_client().aio.models.generate_content(
             model=model,
             contents=prompt,
             config=config,

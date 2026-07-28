@@ -2,7 +2,17 @@ import asyncio
 import json
 import re
 
+import pytest
+
 from services import gemini
+
+
+def test_client_initialization_is_lazy_and_requires_a_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(gemini, "_client", None)
+
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        gemini._get_client()
 
 
 def test_semantic_search_accepts_slim_rows_and_filters_model_ids(monkeypatch):
