@@ -4,12 +4,15 @@ import hmac
 import base64
 import hashlib
 import logging
+import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 import jwt
 from dotenv import load_dotenv
-from fastapi import APIRouter, Header, HTTPException, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Header, HTTPException, Depends, Request
+from pydantic import BaseModel, Field
 
 from webauthn import (
     generate_registration_options,
@@ -26,6 +29,8 @@ from webauthn.helpers.structs import (
 )
 
 from database import get_db
+from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
+from runtime import is_production_environment
 
 load_dotenv()
 
@@ -37,22 +42,102 @@ RP_EXPECTED_ORIGIN = os.getenv("RP_EXPECTED_ORIGIN", "http://localhost:5173")
 RP_NAME = "CINEROOMS Admin"
 ADMIN_USER_ID = b"admin_user_001"
 
-# JWT signing key. If JWT_SECRET isn't set, derive a 32-byte key from the admin
-# password — so no extra env var is needed and we still meet HMAC-SHA256's
-# recommended key length. Changing the admin password invalidates tokens (intended).
-JWT_SECRET = os.getenv("JWT_SECRET") or hashlib.sha256(
-    f"cinerooms-jwt:{ADMIN_PASSWORD}".encode("utf-8")
-).digest()
+_configured_jwt_secret = os.getenv("JWT_SECRET", "")
+# Keep the historical password-derived fallback so currently deployed installs
+# remain usable, but production should set an independent high-entropy secret.
+JWT_SECRET = _configured_jwt_secret or (
+    hashlib.sha256(f"cinerooms-jwt:{ADMIN_PASSWORD}".encode("utf-8")).digest()
+    if ADMIN_PASSWORD
+    else secrets.token_bytes(32)
+)
 JWT_ALGO = "HS256"
-JWT_TTL = timedelta(days=7)
+try:
+    _jwt_hours = max(1, min(int(os.getenv("JWT_TTL_HOURS", "24")), 168))
+except ValueError:
+    _jwt_hours = 24
+JWT_TTL = timedelta(hours=_jwt_hours)
+JWT_ISSUER = os.getenv("JWT_ISSUER", "cinerooms-api")
+JWT_AUDIENCE = os.getenv("JWT_AUDIENCE", "cinerooms-admin")
+
+if not _configured_jwt_secret and ADMIN_PASSWORD:
+    logger.warning("JWT_SECRET is not configured; using legacy password-derived signing key")
+elif not _configured_jwt_secret:
+    logger.warning("JWT_SECRET and ADMIN_PASSWORD are unset; using an ephemeral signing key")
+elif len(_configured_jwt_secret.encode("utf-8")) < 32:
+    logger.warning("JWT_SECRET should be at least 32 bytes")
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+def _canonical_https_origin(value: str) -> str | None:
+    """Return a comparable HTTPS origin, or None for unsafe/non-origin input."""
+    if not value or "*" in value:
+        return None
+    try:
+        parsed = urlparse(value.strip())
+        hostname = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme.lower() != "https"
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or hostname == "localhost"
+        or hostname.endswith(".localhost")
+        or hostname in {"127.0.0.1", "::1"}
+    ):
+        return None
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    return f"https://{host}" if port in {None, 443} else f"https://{host}:{port}"
+
+
+def validate_runtime_config() -> None:
+    """Fail production startup when authentication settings are unsafe."""
+    if not is_production_environment():
+        return
+
+    errors: list[str] = []
+    if not ADMIN_PASSWORD:
+        errors.append("ADMIN_PASSWORD is required")
+    if len(_configured_jwt_secret.encode("utf-8")) < 32:
+        errors.append("JWT_SECRET must be an independent value of at least 32 bytes")
+    elif ADMIN_PASSWORD and hmac.compare_digest(_configured_jwt_secret, ADMIN_PASSWORD):
+        errors.append("JWT_SECRET must be independent from ADMIN_PASSWORD")
+
+    rp_id = RP_ID.strip().lower()
+    if not rp_id or rp_id == "localhost" or rp_id.endswith(".localhost") or rp_id in {"127.0.0.1", "::1"}:
+        errors.append("RP_ID must be the production hostname")
+
+    expected_origin = _canonical_https_origin(RP_EXPECTED_ORIGIN)
+    if expected_origin is None:
+        errors.append("RP_EXPECTED_ORIGIN must be the production HTTPS origin")
+
+    configured_origins = [
+        value.strip()
+        for value in os.getenv("ALLOWED_ORIGINS", "").split(",")
+        if value.strip()
+    ]
+    canonical_origins = [_canonical_https_origin(value) for value in configured_origins]
+    if not configured_origins:
+        errors.append("ALLOWED_ORIGINS is required")
+    elif any(origin is None for origin in canonical_origins):
+        errors.append("ALLOWED_ORIGINS must contain only explicit production HTTPS origins")
+    if expected_origin is not None and expected_origin not in canonical_origins:
+        errors.append("ALLOWED_ORIGINS must include RP_EXPECTED_ORIGIN")
+
+    if errors:
+        raise RuntimeError("Unsafe production auth configuration: " + "; ".join(errors))
 
 
 # --- Password auth ---
 
 class PasswordBody(BaseModel):
-    password: str
+    password: str = Field(max_length=512)
 
 
 def _password_matches(candidate: str) -> bool:
@@ -69,7 +154,15 @@ def _password_matches(candidate: str) -> bool:
 def create_admin_token() -> str:
     """Issue a short-lived signed admin token."""
     now = datetime.now(timezone.utc)
-    payload = {"sub": "admin", "iat": now, "exp": now + JWT_TTL}
+    payload = {
+        "sub": "admin",
+        "iat": now,
+        "nbf": now,
+        "exp": now + JWT_TTL,
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "jti": uuid.uuid4().hex,
+    }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
 
@@ -77,15 +170,54 @@ def _token_is_valid(token: str) -> bool:
     if not JWT_SECRET:
         return False
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        payload = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=[JWT_ALGO],
+            issuer=JWT_ISSUER,
+            audience=JWT_AUDIENCE,
+            options={"require": ["sub", "iat", "nbf", "exp", "iss", "aud", "jti"]},
+        )
     except jwt.PyJWTError:
-        return False
+        # Temporary compatibility path for tokens minted by the previous
+        # deployment, which had exp/iat/sub but no issuer or audience.
+        try:
+            payload = jwt.decode(
+                token,
+                JWT_SECRET,
+                algorithms=[JWT_ALGO],
+                options={"verify_aud": False, "verify_iss": False, "require": ["sub", "iat", "exp"]},
+            )
+        except jwt.PyJWTError:
+            return False
+        if "iss" in payload or "aud" in payload:
+            return False
     return payload.get("sub") == "admin"
 
 
+def _enforce_public_limit(
+    request: Request,
+    scope: str,
+    *,
+    max_requests: int,
+    window: float,
+    global_max: int,
+) -> None:
+    allowed = check_rate_limit(
+        client_ip(request), scope=scope, max_requests=max_requests, window=window
+    ) and check_global_rate_limit(
+        scope=scope, max_requests=global_max, window=window
+    )
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many attempts; please try again later")
+
+
 @router.post("/verify")
-async def verify_password(body: PasswordBody):
+async def verify_password(body: PasswordBody, request: Request):
     """Public endpoint: check the admin password; on success also return a token."""
+    _enforce_public_limit(
+        request, "password_verify", max_requests=5, window=300, global_max=100
+    )
     if _password_matches(body.password):
         return {"success": True, "token": create_admin_token()}
     return {"success": False}
@@ -100,15 +232,24 @@ def verify_admin(authorization: str = Header(None)) -> str:
     raise HTTPException(status_code=403, detail="Not authorized")
 
 
+def is_admin_authorization(authorization: str | None) -> bool:
+    """Non-raising token check for endpoints with an optional admin legacy path."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return False
+    return _token_is_valid(authorization[7:].strip())
+
+
 # --- Challenge Management ---
 # These helpers operate on a connection supplied by the get_db dependency, so they
 # participate in the request's transaction (committed/rolled back by get_db).
 
 def _save_challenge(conn, challenge: str) -> None:
     with conn.cursor() as cur:
+        cur.execute("DELETE FROM auth_challenges WHERE expires_at <= NOW()")
         cur.execute(
             "INSERT INTO auth_challenges (challenge, expires_at) "
-            "VALUES (%s, NOW() + INTERVAL '2 minutes')",
+            "VALUES (%s, NOW() + INTERVAL '2 minutes') "
+            "ON CONFLICT (challenge) DO UPDATE SET expires_at = EXCLUDED.expires_at",
             (challenge,),
         )
 
@@ -116,6 +257,7 @@ def _save_challenge(conn, challenge: str) -> None:
 def _pop_challenge(conn, challenge: str) -> bool:
     """Atomically consume a non-expired challenge. Returns True if it existed."""
     with conn.cursor() as cur:
+        cur.execute("DELETE FROM auth_challenges WHERE expires_at <= NOW()")
         cur.execute(
             "DELETE FROM auth_challenges "
             "WHERE challenge = %s AND expires_at > NOW() RETURNING challenge",
@@ -165,7 +307,7 @@ async def passkey_register_challenge(
 
 class RegisterVerifyBody(BaseModel):
     response: dict
-    device_name: str
+    device_name: str = Field(min_length=1, max_length=100)
 
 
 @router.post("/passkey/register-verify")
@@ -207,8 +349,11 @@ async def passkey_register_verify(
 
 
 @router.post("/passkey/login-challenge")
-async def passkey_login_challenge(conn=Depends(get_db)):
+async def passkey_login_challenge(request: Request, conn=Depends(get_db)):
     """Generate options to login with a passkey."""
+    _enforce_public_limit(
+        request, "passkey_challenge", max_requests=10, window=300, global_max=200
+    )
     # We don't specify allow_credentials so the authenticator can discover any
     # passkey registered for this RP.
     options = generate_authentication_options(
@@ -221,8 +366,11 @@ async def passkey_login_challenge(conn=Depends(get_db)):
 
 
 @router.post("/passkey/login-verify")
-async def passkey_login_verify(body: dict, conn=Depends(get_db)):
-    """Verify login response, update sign_count, and return the admin password if successful."""
+async def passkey_login_verify(body: dict, request: Request, conn=Depends(get_db)):
+    """Verify login response, update sign_count, and return an admin token."""
+    _enforce_public_limit(
+        request, "passkey_verify", max_requests=10, window=300, global_max=200
+    )
     challenge_b64url = _extract_challenge(body)
 
     if not _pop_challenge(conn, challenge_b64url):

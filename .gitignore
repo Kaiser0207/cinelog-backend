@@ -3,3 +3,7 @@ __pycache__/
 .env
 venv/
 .venv/
+.pytest_cache/
+node_modules/
+coverage/
+htmlcov/

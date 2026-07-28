@@ -1,4 +1,6 @@
 import os
+import logging
+import threading
 from contextlib import contextmanager
 
 import psycopg2
@@ -11,18 +13,47 @@ load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 _pool: psycopg2.pool.ThreadedConnectionPool | None = None
+_pool_lock = threading.Lock()
+logger = logging.getLogger(__name__)
+
+
+def _pool_size(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer") from exc
+    if value < 1:
+        raise RuntimeError(f"{name} must be at least 1")
+    return value
 
 
 def get_pool() -> psycopg2.pool.ThreadedConnectionPool:
     """Return the global connection pool, creating it if needed."""
     global _pool
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is not configured")
     if _pool is None or _pool.closed:
-        _pool = psycopg2.pool.ThreadedConnectionPool(
-            minconn=5,
-            maxconn=10,
-            dsn=DATABASE_URL,
-        )
+        with _pool_lock:
+            if _pool is None or _pool.closed:
+                minconn = _pool_size("DB_POOL_MIN", 1)
+                maxconn = _pool_size("DB_POOL_MAX", 10)
+                if minconn > maxconn:
+                    raise RuntimeError("DB_POOL_MIN cannot exceed DB_POOL_MAX")
+                _pool = psycopg2.pool.ThreadedConnectionPool(
+                    minconn=minconn,
+                    maxconn=maxconn,
+                    dsn=DATABASE_URL,
+                )
     return _pool
+
+
+def close_pool() -> None:
+    """Close all pooled connections during application shutdown."""
+    global _pool
+    with _pool_lock:
+        if _pool is not None and not _pool.closed:
+            _pool.closeall()
+        _pool = None
 
 
 def get_db():
@@ -115,6 +146,8 @@ CREATE TABLE IF NOT EXISTS reviews (
     acting REAL,
     cinematography REAL,
     soundtrack REAL,
+    tldr_summary TEXT,
+    tldr_generated_at TIMESTAMPTZ,
     is_deleted BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -187,50 +220,92 @@ CREATE TABLE IF NOT EXISTS review_reactions (
 """
 
 
+# Ordered, transactional schema migrations.  ``IF NOT EXISTS`` makes version 1
+# safe for databases previously upgraded by the old startup ALTER loop; the
+# schema_migrations row then prevents needless work on future boots.
+MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (
+        1,
+        """
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS cast_info JSONB DEFAULT '[]';
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_recommendation TEXT;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS custom_backdrop_url TEXT;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_related_movies JSONB DEFAULT '[]';
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS directors_info JSONB DEFAULT '[]';
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS writers_info JSONB DEFAULT '[]';
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT FALSE;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS story REAL;
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS media_type TEXT DEFAULT 'movie';
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS is_anime BOOLEAN DEFAULT FALSE;
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_seasons INTEGER;
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_episodes INTEGER;
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS seasons JSONB DEFAULT '[]';
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS overall_score REAL;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS season_reviews JSONB DEFAULT '[]';
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS color_palette JSONB DEFAULT NULL;
+        CREATE INDEX IF NOT EXISTS idx_reviews_public_created
+            ON reviews (is_deleted, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_reviews_featured_public
+            ON reviews (created_at DESC) WHERE is_featured = TRUE AND is_deleted = FALSE;
+        CREATE INDEX IF NOT EXISTS idx_watch_history_review_date
+            ON watch_history (review_id, watched_date DESC);
+        CREATE INDEX IF NOT EXISTS idx_review_reactions_review
+            ON review_reactions (review_id);
+        CREATE INDEX IF NOT EXISTS idx_auth_challenges_expiry
+            ON auth_challenges (expires_at);
+        CREATE INDEX IF NOT EXISTS idx_suggestions_status_created
+            ON suggestions (status, created_at DESC);
+        """,
+    ),
+    (
+        2,
+        """
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS tldr_summary TEXT;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS tldr_generated_at TIMESTAMPTZ;
+        """,
+    ),
+)
+
+
 def init_db():
-    """Create all tables if they do not exist."""
+    """Create base tables and apply every pending migration atomically."""
     pool = get_pool()
     conn = pool.getconn()
     try:
         with conn.cursor() as cur:
             cur.execute(CREATE_TABLES_SQL)
-            
-            # Add missing columns safely
-            alter_statements = [
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS cast_info JSONB DEFAULT '[]';",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_recommendation TEXT;",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS custom_backdrop_url TEXT;",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS ai_related_movies JSONB DEFAULT '[]';",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS directors_info JSONB DEFAULT '[]';",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS writers_info JSONB DEFAULT '[]';",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT FALSE;",
-                # Phase 1: 6th rating dimension (story) + TV/anime support
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS story REAL;",
-                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS media_type TEXT DEFAULT 'movie';",
-                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS is_anime BOOLEAN DEFAULT FALSE;",
-                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_seasons INTEGER;",
-                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS number_of_episodes INTEGER;",
-                # Per-season episode counts snapshot, so the detail page can draw
-                # a full IMDb-style grid (incl. unrated episodes as blanks).
-                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS seasons JSONB DEFAULT '[]';",
-                # Series/anime use a single manual overall score (no 6-dim) plus
-                # per-season review text + soundtrack blocks.
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS overall_score REAL;",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS season_reviews JSONB DEFAULT '[]';",
-                # Phase 2: dominant-color palette extracted from the TMDB backdrop.
-                "ALTER TABLE movies ADD COLUMN IF NOT EXISTS color_palette JSONB DEFAULT NULL;",
-            ]
-            for stmt in alter_statements:
-                try:
-                    cur.execute(stmt)
-                except Exception:
-                    pass
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                "version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+            )
+            cur.execute("SELECT version FROM schema_migrations")
+            applied = {row[0] for row in cur.fetchall()}
+            for version, sql in MIGRATIONS:
+                if version in applied:
+                    continue
+                cur.execute(sql)
+                cur.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (%s)",
+                    (version,),
+                )
+                logger.info("Applied database migration version=%s", version)
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     finally:
         pool.putconn(conn)
+
+
+def database_ready() -> bool:
+    """Return whether the database can serve a trivial query."""
+    try:
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            return cur.fetchone() == (1,)
+    except Exception:
+        logger.warning("Database readiness check failed", exc_info=True)
+        return False
 
 
 async def insert_ai_usage_log(
@@ -245,10 +320,8 @@ async def insert_ai_usage_log(
 ):
     import asyncio
     def _insert():
-        db_gen = get_db()
-        conn = next(db_gen)
         try:
-            with conn.cursor() as cur:
+            with db_conn() as conn, conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO ai_usage_logs (
@@ -258,13 +331,6 @@ async def insert_ai_usage_log(
                     """,
                     (feature, query_preview, model, success, error_message, prompt_tokens, completion_tokens, total_tokens)
                 )
-            next(db_gen, None)
-        except StopIteration:
-            pass
-        except Exception as e:
-            try:
-                next(db_gen, None)
-            except Exception:
-                pass
-            print(f"Failed to insert ai_usage_log: {e}")
+        except Exception:
+            logger.warning("Failed to insert AI usage log", exc_info=True)
     await asyncio.to_thread(_insert)

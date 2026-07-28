@@ -1,7 +1,6 @@
 import os
 import math
 import json
-import traceback
 import logging
 import asyncio
 
@@ -79,8 +78,10 @@ async def _call_gemini_with_logging(
 
     except Exception as exc:
         success = False
-        error_msg = str(exc)
-        logger.error("Gemini call failed [%s]: %s", feature, exc)
+        # Persist only the exception class; provider responses may contain
+        # request details that do not belong in the database.
+        error_msg = type(exc).__name__
+        logger.exception("Gemini call failed feature=%s", feature)
         raise
 
     finally:
@@ -128,13 +129,8 @@ async def predict_scores(review_text: str) -> AIScores:
     except HTTPException:
         raise
     except Exception as exc:
-        print(f"[GEMINI ERROR] {type(exc).__name__}: {exc}")
-        traceback.print_exc()
-        with open("error.log", "a") as f:
-            f.write(f"GEMINI ERROR: {type(exc).__name__} - {exc}\n")
-            f.write(traceback.format_exc())
-            f.write("\n")
-        raise HTTPException(status_code=503, detail=f"AI prediction unavailable: {type(exc).__name__}") from exc
+        logger.exception("AI score prediction failed")
+        raise HTTPException(status_code=503, detail="AI prediction unavailable") from exc
 
 
 async def semantic_search(query: str, reviews_data: list[dict]) -> list[int]:
@@ -142,16 +138,25 @@ async def semantic_search(query: str, reviews_data: list[dict]) -> list[int]:
     傳入精簡化的 reviews 資料（僅 id, title, overview），
     請 Gemini 回傳最相關的 review id 清單。
     """
-    slim_data = [
-        {"id": r["id"], "title": r["movie"]["title"], "overview": r["movie"].get("overview", "")[:300] if r.get("movie") else ""}
-        for r in reviews_data
-    ]
+    slim_data: list[dict] = []
+    for review in reviews_data:
+        movie = review.get("movie") or {}
+        review_id = review.get("id")
+        if not isinstance(review_id, int):
+            continue
+        title = review.get("title") or movie.get("title") or ""
+        overview = review.get("overview") or movie.get("overview") or ""
+        slim_data.append(
+            {"id": review_id, "title": str(title)[:200], "overview": str(overview)[:300]}
+        )
+
+    allowed_ids = {item["id"] for item in slim_data}
 
     prompt = f"""
 You are a movie search assistant. Given the user query and a list of movies with their overviews,
 return the IDs of the most relevant movies in JSON format.
 
-User query: "{query}"
+User query (JSON string): {json.dumps(query, ensure_ascii=False)}
 
 Movies:
 {json.dumps(slim_data, ensure_ascii=False)}
@@ -172,7 +177,16 @@ Maximum 20 results.
         
         ids = json.loads(response_text)
         if isinstance(ids, list):
-            return [int(x) for x in ids if isinstance(x, (int, str)) and str(x).isdigit()]
+            result: list[int] = []
+            for value in ids:
+                if not isinstance(value, (int, str)) or not str(value).isdigit():
+                    continue
+                review_id = int(value)
+                if review_id in allowed_ids and review_id not in result:
+                    result.append(review_id)
+                if len(result) >= 20:
+                    break
+            return result
         return []
     except Exception as exc:
         logger.error("semantic_search failed: %s", exc)

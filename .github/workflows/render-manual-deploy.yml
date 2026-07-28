@@ -1,0 +1,94 @@
+name: Render Manual Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend_base_url:
+        description: Render backend base URL (without trailing slash)
+        required: true
+        default: https://cinelog-backend-w7ku.onrender.com
+      expected_commit:
+        description: Optional full Render-linked commit SHA; blank uses this workflow's GITHUB_SHA
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BACKEND_BASE_URL: ${{ inputs.backend_base_url }}
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      EXPECTED_COMMIT: ${{ inputs.expected_commit || github.sha }}
+    steps:
+      - name: Validate deployment inputs
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "Missing repository secret: RENDER_DEPLOY_HOOK_URL" >&2
+            exit 1
+          fi
+          if [[ ! "$RENDER_DEPLOY_HOOK_URL" =~ ^https:// ]]; then
+            echo "RENDER_DEPLOY_HOOK_URL must use HTTPS." >&2
+            exit 1
+          fi
+          if [[ ! "$BACKEND_BASE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo "backend_base_url must be an HTTPS origin without a path or query." >&2
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "expected_commit must be a full 40-character Git commit SHA." >&2
+            exit 1
+          fi
+
+      - name: Record pre-deploy version
+        run: |
+          version_json=$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+            --max-time 20 "$BACKEND_BASE_URL/version" || true)
+          old_commit=$(printf '%s' "$version_json" | jq -r '.commit // "unavailable"' 2>/dev/null || true)
+          if [[ ! "$old_commit" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            old_commit="unavailable"
+          fi
+          echo "Pre-deploy commit: ${old_commit:0:12}"
+
+      - name: Trigger Render deploy
+        run: |
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+            --request POST \
+            --output /tmp/render-deploy-response.json \
+            "$RENDER_DEPLOY_HOOK_URL"
+          echo "Render accepted the deploy request."
+
+      - name: Wait for deploy to begin
+        run: sleep 45
+
+      - name: Poll readiness and latest-feature probe
+        run: |
+          expected_commit=$(printf '%s' "$EXPECTED_COMMIT" | tr '[:upper:]' '[:lower:]')
+          for attempt in $(seq 1 60); do
+            ready_status=$(curl --proto '=https' --tlsv1.2 --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 20 "$BACKEND_BASE_URL/ready" || true)
+            palette_status=$(curl --proto '=https' --tlsv1.2 --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 20 "$BACKEND_BASE_URL/api/reviews/reactions/palette" || true)
+            version_json=$(curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+              --max-time 20 "$BACKEND_BASE_URL/version" || true)
+            deployed_commit=$(printf '%s' "$version_json" | jq -r '.commit // "unavailable"' 2>/dev/null || true)
+            if [[ ! "$deployed_commit" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              deployed_commit="unavailable"
+            fi
+            deployed_commit=$(printf '%s' "$deployed_commit" | tr '[:upper:]' '[:lower:]')
+
+            echo "Attempt $attempt/60: ready=$ready_status palette=$palette_status commit=${deployed_commit:0:12}"
+            if [ "$ready_status" = "200" ] \
+              && [ "$palette_status" = "200" ] \
+              && [ "$deployed_commit" = "$expected_commit" ]; then
+              echo "Render backend is ready and running the expected commit."
+              exit 0
+            fi
+            sleep 15
+          done
+
+          echo "Render deploy did not reach the expected commit with passing probes." >&2
+          exit 1

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam, BackgroundTasks, Request
 
@@ -542,14 +542,68 @@ REVIEW_COLUMNS = (
     "r.directors_info, r.writers_info, r.story, r.overall_score, r.season_reviews"
 )
 
+SUMMARY_COLUMNS = (
+    "r.id, r.created_at, r.updated_at, r.overall_score, "
+    "r.emotion, r.pacing, r.acting, r.cinematography, r.soundtrack, r.story, "
+    "r.is_featured, m.tmdb_id, m.title, m.poster_path, m.backdrop_path, "
+    "m.release_date, m.media_type, m.is_anime, m.color_palette, "
+    "COALESCE(wh.watch_count, 0), wh.last_watched"
+)
+
+
+def _assemble_summaries(rows: list[tuple]) -> list[dict]:
+    summaries = []
+    for row in rows:
+        (
+            review_id, created_at, updated_at, overall_score,
+            emotion, pacing, acting, cinematography, soundtrack, story,
+            is_featured, tmdb_id, title, poster_path, backdrop_path,
+            release_date, media_type, is_anime, color_palette,
+            watch_count, last_watched,
+        ) = row
+        if media_type == "tv":
+            total_score = overall_score
+        else:
+            _, _, total_score = _compute_scores(
+                emotion, pacing, acting, cinematography, soundtrack, story
+            )
+        summaries.append(
+            {
+                "id": review_id,
+                "created_at": created_at,
+                "updated_at": updated_at,
+                "total_score": total_score,
+                "overall_score": overall_score,
+                "is_featured": bool(is_featured),
+                "watch_count": int(watch_count),
+                "last_watched_date": last_watched,
+                "movie": {
+                    "tmdb_id": tmdb_id,
+                    "title": title,
+                    "poster_path": poster_path,
+                    "backdrop_path": backdrop_path,
+                    "release_date": release_date,
+                    "media_type": media_type or "movie",
+                    "is_anime": bool(is_anime),
+                    "color_palette": color_palette,
+                },
+            }
+        )
+    return summaries
+
 
 @router.get("")
 async def list_reviews(
     offset: int = QueryParam(0, ge=0),
     limit: int = QueryParam(5, ge=1, le=100),
-    sort: str = QueryParam("newest"),
-    genre: Optional[str] = QueryParam(None),
-    media: Optional[str] = QueryParam(None, description="'movie' | 'tv' | 'anime'"),
+    sort: Literal["newest", "watched", "rating", "title"] = QueryParam("newest"),
+    genre: Optional[str] = QueryParam(None, max_length=80),
+    media: Optional[Literal["movie", "tv", "anime"]] = QueryParam(
+        None, description="'movie' | 'tv' | 'anime'"
+    ),
+    view: Literal["full", "summary"] = QueryParam(
+        "full", description="Use 'summary' for lightweight cards/shelves"
+    ),
 ):
     """Paginated, sorted, genre/media-filtered list of reviews (excludes soft-deleted)."""
 
@@ -560,7 +614,7 @@ async def list_reviews(
             with conn.cursor() as cur:
                 base_from = (
                     "FROM reviews r JOIN movies m ON r.movie_id = m.id "
-                    "LEFT JOIN (SELECT review_id, MAX(watched_date) AS last_watched "
+                    "LEFT JOIN (SELECT review_id, COUNT(*) AS watch_count, MAX(watched_date) AS last_watched "
                     "FROM watch_history GROUP BY review_id) wh ON wh.review_id = r.id"
                 )
                 where = "WHERE r.is_deleted = FALSE"
@@ -606,8 +660,9 @@ async def list_reviews(
                 }
                 order = sort_sql.get(sort, "r.created_at DESC")
 
+                columns = SUMMARY_COLUMNS if view == "summary" else REVIEW_COLUMNS
                 select_query = (
-                    f"SELECT {REVIEW_COLUMNS} {base_from} {where} "
+                    f"SELECT {columns} {base_from} {where} "
                     f"ORDER BY {order} LIMIT %s OFFSET %s"
                 )
                 params.extend([limit, offset])
@@ -629,7 +684,19 @@ async def list_reviews(
     rows, total = await asyncio.to_thread(_query)
     
     if not rows:
-        return {"reviews": [], "total": 0, "offset": offset, "limit": limit}
+        result = {"reviews": [], "total": total, "offset": offset, "limit": limit}
+        if view == "summary":
+            result["view"] = "summary"
+        return result
+
+    if view == "summary":
+        return {
+            "reviews": _assemble_summaries(rows),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "view": "summary",
+        }
         
     review_ids = [r[0] for r in rows]
     movie_ids = list(set([r[1] for r in rows]))
@@ -653,29 +720,121 @@ async def list_reviews(
     return {"reviews": results, "total": total, "offset": offset, "limit": limit}
 
 
+@router.get("/catalog")
+async def review_catalog():
+    """Lightweight acquisition-order catalogue for stable display numbering."""
+
+    def _query() -> list[dict]:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, created_at,
+                           ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC) AS catalog_number
+                    FROM reviews
+                    WHERE is_deleted = FALSE
+                    ORDER BY created_at ASC, id ASC
+                    """
+                )
+                return [
+                    {
+                        "id": row[0],
+                        "created_at": row[1],
+                        "catalog_number": int(row[2]),
+                    }
+                    for row in cur.fetchall()
+                ]
+        finally:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+
+    items = await asyncio.to_thread(_query)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/deleted")
+async def list_deleted_reviews(_admin: str = Depends(verify_admin)):
+    """Admin-only trash listing used by the existing restore workflow."""
+
+    def _query() -> list[dict]:
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT {REVIEW_COLUMNS} FROM reviews r "
+                    "WHERE r.is_deleted = TRUE ORDER BY r.updated_at DESC"
+                )
+                return [_build_review_response(row, conn) for row in cur.fetchall()]
+        finally:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+
+    reviews = await asyncio.to_thread(_query)
+    return {"reviews": reviews, "total": len(reviews)}
+
+
 @router.get("/search")
 async def search_reviews_endpoint(
     request: Request,
-    q: str = QueryParam(..., description="Search query"),
-    mode: str = QueryParam("standard", description="'standard' or 'ai'"),
+    q: str = QueryParam(..., min_length=2, max_length=200, description="Search query"),
+    mode: Literal["standard", "ai"] = QueryParam("standard"),
     limit: int = QueryParam(20, ge=1, le=100)
 ):
     """Dual-mode search for reviews."""
     from services.gemini import semantic_search
     AI_SEARCH_MAX_REVIEWS = 150
+    q = q.strip()
+    if len(q) < 2:
+        raise HTTPException(status_code=422, detail="Search query is too short")
 
-    def _get_all_reviews(for_ai=False):
+    def _get_ai_index() -> list[dict]:
         db_gen = get_db()
         conn = next(db_gen)
         try:
             with conn.cursor() as cur:
-                if for_ai:
-                    cur.execute(f"SELECT {REVIEW_COLUMNS} FROM reviews r JOIN movies m ON r.movie_id = m.id WHERE r.is_deleted = FALSE")
-                    rows = cur.fetchall()
-                    return rows, 0
-                else:
-                    cur.execute(f"SELECT COUNT(*) FROM reviews r WHERE r.is_deleted = FALSE")
-                    return cur.fetchone()[0]
+                cur.execute(
+                    """
+                    SELECT r.id, m.title, COALESCE(m.overview, '')
+                    FROM reviews r
+                    JOIN movies m ON m.id = r.movie_id
+                    WHERE r.is_deleted = FALSE
+                    ORDER BY r.created_at DESC
+                    LIMIT %s
+                    """,
+                    (AI_SEARCH_MAX_REVIEWS + 1,),
+                )
+                return [
+                    {"id": row[0], "title": row[1], "overview": row[2]}
+                    for row in cur.fetchall()
+                ]
+        finally:
+            try:
+                next(db_gen, None)
+            except Exception:
+                pass
+
+    def _get_reviews_by_ids(review_ids: list[int]) -> list[dict]:
+        if not review_ids:
+            return []
+        db_gen = get_db()
+        conn = next(db_gen)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT {REVIEW_COLUMNS} FROM reviews r "
+                    "WHERE r.id = ANY(%s) AND r.is_deleted = FALSE",
+                    (review_ids,),
+                )
+                rows = cur.fetchall()
+            by_id = {row[0]: _build_review_response(row, conn) for row in rows}
+            return [by_id[review_id] for review_id in review_ids if review_id in by_id]
         finally:
             try:
                 next(db_gen, None)
@@ -686,28 +845,22 @@ async def search_reviews_endpoint(
         # Public endpoint → protect the Gemini free-tier quota from spam/bots.
         # Per-IP limit for honest users + a global backstop that holds even if
         # X-Forwarded-For is spoofed to dodge the per-IP bucket.
-        if not check_rate_limit(client_ip(request)) or not check_global_rate_limit():
+        if not check_rate_limit(
+            client_ip(request), scope="ai_search"
+        ) or not check_global_rate_limit(scope="ai_search"):
             raise HTTPException(
                 status_code=429,
                 detail="AI 搜尋太頻繁，請稍候約一分鐘再試，或改用一般搜尋。",
             )
-        total_count = await asyncio.to_thread(_get_all_reviews, for_ai=False)
-        if total_count > AI_SEARCH_MAX_REVIEWS:
+        ai_index = await asyncio.to_thread(_get_ai_index)
+        if len(ai_index) > AI_SEARCH_MAX_REVIEWS:
             raise HTTPException(
                 status_code=422,
                 detail=f"AI search is unavailable when review count exceeds {AI_SEARCH_MAX_REVIEWS}. Use standard search."
             )
         limit = min(limit, 50)
-        
-        all_reviews = await asyncio.to_thread(_get_all_reviews, for_ai=True)
-        relevant_ids = await semantic_search(q, all_reviews)
-        
-        # Filter and order results based on returned IDs
-        id_set = set(relevant_ids[:limit])
-        results = [r for r in all_reviews if r["id"] in id_set]
-        # Sort results to match the order of relevant_ids
-        id_to_review = {r["id"]: r for r in results}
-        sorted_results = [id_to_review[rid] for rid in relevant_ids[:limit] if rid in id_to_review]
+        relevant_ids = await semantic_search(q, ai_index)
+        sorted_results = await asyncio.to_thread(_get_reviews_by_ids, relevant_ids[:limit])
         
         return {
             "results": sorted_results,
@@ -722,10 +875,15 @@ async def search_reviews_endpoint(
             conn = next(db_gen)
             try:
                 with conn.cursor() as cur:
-                    search_term = f"%{q}%"
-                    title_prefix = f"{q}%"
+                    escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    search_term = f"%{escaped}%"
+                    title_prefix = f"{escaped}%"
                     base_from = "FROM reviews r JOIN movies m ON r.movie_id = m.id"
-                    where = "WHERE r.is_deleted = FALSE AND (m.title ILIKE %s OR m.overview ILIKE %s OR r.review_text ILIKE %s)"
+                    where = (
+                        "WHERE r.is_deleted = FALSE AND ("
+                        "m.title ILIKE %s ESCAPE '\\' OR m.overview ILIKE %s ESCAPE '\\' "
+                        "OR r.review_text ILIKE %s ESCAPE '\\')"
+                    )
 
                     cur.execute(f"SELECT COUNT(*) {base_from} {where}", (search_term, search_term, search_term))
                     total = cur.fetchone()[0]
@@ -734,8 +892,8 @@ async def search_reviews_endpoint(
                     # then plot/review-text matches; newest first within each tier.
                     order_by = (
                         "ORDER BY CASE "
-                        "WHEN m.title ILIKE %s THEN 0 "
-                        "WHEN m.title ILIKE %s THEN 1 "
+                        "WHEN m.title ILIKE %s ESCAPE '\\' THEN 0 "
+                        "WHEN m.title ILIKE %s ESCAPE '\\' THEN 1 "
                         "ELSE 2 END, r.created_at DESC"
                     )
                     cur.execute(
@@ -847,7 +1005,8 @@ async def get_review(review_id: int):
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    f"SELECT {REVIEW_COLUMNS} FROM reviews r WHERE r.id = %s",
+                    f"SELECT {REVIEW_COLUMNS} FROM reviews r "
+                    "WHERE r.id = %s AND r.is_deleted = FALSE",
                     (review_id,),
                 )
                 row = cur.fetchone()
@@ -1041,6 +1200,9 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                         fields.append(f"{col} = %s")
                         values.append(val)
 
+                if body.review_text is not None:
+                    fields.extend(["tldr_summary = NULL", "tldr_generated_at = NULL"])
+
                 # overall_score is always written (incl. NULL) so a series can
                 # switch back to the auto season-average total on edit.
                 fields.append("overall_score = %s")
@@ -1101,7 +1263,8 @@ async def delete_review(review_id: int, _admin: str = Depends(verify_admin)):
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "UPDATE reviews SET is_deleted = TRUE, updated_at = NOW() WHERE id = %s RETURNING id",
+                    "UPDATE reviews SET is_deleted = TRUE, is_featured = FALSE, updated_at = NOW() "
+                    "WHERE id = %s AND is_deleted = FALSE RETURNING id",
                     (review_id,),
                 )
                 row = cur.fetchone()
@@ -1133,7 +1296,8 @@ async def restore_review(review_id: int, _admin: str = Depends(verify_admin)):
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "UPDATE reviews SET is_deleted = FALSE, updated_at = NOW() WHERE id = %s RETURNING id",
+                    "UPDATE reviews SET is_deleted = FALSE, updated_at = NOW() "
+                    "WHERE id = %s AND is_deleted = TRUE RETURNING id",
                     (review_id,),
                 )
                 row = cur.fetchone()
@@ -1165,7 +1329,10 @@ async def add_watch_date(review_id: int, body: WatchDateAdd, _admin: str = Depen
         try:
             with conn.cursor() as cur:
                 # Verify review exists
-                cur.execute("SELECT id FROM reviews WHERE id = %s", (review_id,))
+                cur.execute(
+                    "SELECT id FROM reviews WHERE id = %s AND is_deleted = FALSE",
+                    (review_id,),
+                )
                 if not cur.fetchone():
                     raise HTTPException(status_code=404, detail="Review not found")
 

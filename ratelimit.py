@@ -1,69 +1,150 @@
-"""Tiny in-memory, per-IP rate limiter (no external dependencies).
+"""Small, process-local sliding-window rate limiter.
 
-Used to protect the public AI semantic-search endpoint from burning the
-Gemini free-tier quota when a visitor — or a bot — spams it. State is kept
-per process; on Render's single free-tier worker that is sufficient. Limits
-are configurable via env vars so you can tune them without a code redeploy:
+The service currently runs as a single Render worker, so an in-memory limiter
+is a useful first line of defence. It is deliberately namespaced: traffic to
+one public feature must not consume another feature's allowance.
 
-    AI_SEARCH_RATE_LIMIT   max requests per window per IP   (default 5)
-    AI_SEARCH_RATE_WINDOW  window length in seconds         (default 60)
+For multiple workers, configure a shared gateway/Redis limiter as the
+authoritative layer and keep this module as a cheap per-worker backstop.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
-import time
 import threading
-from collections import defaultdict, deque
+import time
+from collections import deque
+from dataclasses import dataclass
 
-_WINDOW = float(os.getenv("AI_SEARCH_RATE_WINDOW", "60"))
-_MAX = int(os.getenv("AI_SEARCH_RATE_LIMIT", "5"))
+_DEFAULT_WINDOW = float(os.getenv("AI_SEARCH_RATE_WINDOW", "60"))
+_DEFAULT_MAX = int(os.getenv("AI_SEARCH_RATE_LIMIT", "5"))
+_DEFAULT_GLOBAL_WINDOW = float(os.getenv("AI_SEARCH_GLOBAL_WINDOW", "60"))
+_DEFAULT_GLOBAL_MAX = int(os.getenv("AI_SEARCH_GLOBAL_LIMIT", "30"))
+_MAX_BUCKETS = max(100, int(os.getenv("RATE_LIMIT_MAX_BUCKETS", "5000")))
+_TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in {
+    "1", "true", "yes",
+}
 
-# Backstop across ALL callers combined — defends the quota even if the per-IP
-# limit is bypassed by rotating spoofed X-Forwarded-For headers (the leftmost
-# XFF value is set by the client and therefore cannot be fully trusted).
-_GLOBAL_WINDOW = float(os.getenv("AI_SEARCH_GLOBAL_WINDOW", "60"))
-_GLOBAL_MAX = int(os.getenv("AI_SEARCH_GLOBAL_LIMIT", "30"))
 
-_hits: dict[str, deque] = defaultdict(deque)
-_global_hits: deque = deque()
+@dataclass
+class _Bucket:
+    hits: deque[float]
+    last_seen: float
+    window: float
+
+
+_hits: dict[tuple[str, str], _Bucket] = {}
+_global_hits: dict[str, _Bucket] = {}
 _lock = threading.Lock()
 
 
+def _valid_ip(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
 def client_ip(request) -> str:
-    """Best-effort real client IP behind Render's reverse proxy."""
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    """Return a stable caller address without trusting spoofable headers.
+
+    Proxy headers are ignored by default. On Render (or another known reverse
+    proxy), set ``TRUST_PROXY_HEADERS=true``. When enabled we use the right-most
+    valid X-Forwarded-For address: a proxy appends that hop, whereas a client
+    can pre-populate values only to its left.
+    """
+    peer = _valid_ip(request.client.host if request.client else None)
+    if _TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        for value in reversed(forwarded.split(",")):
+            candidate = _valid_ip(value)
+            if candidate:
+                return candidate
+        real_ip = _valid_ip(request.headers.get("x-real-ip"))
+        if real_ip:
+            return real_ip
+    return peer or "unknown"
 
 
-def check_rate_limit(ip: str, *, max_requests: int = _MAX, window: float = _WINDOW) -> bool:
-    """Return True if allowed; False if `ip` exceeded `max_requests` within `window`."""
+def _prune(bucket: _Bucket, now: float) -> None:
+    while bucket.hits and now - bucket.hits[0] >= bucket.window:
+        bucket.hits.popleft()
+
+
+def _bound_memory(now: float) -> None:
+    """Sweep stale buckets and evict least-recently-seen entries if necessary."""
+    if len(_hits) <= _MAX_BUCKETS:
+        return
+    stale = []
+    for key, bucket in _hits.items():
+        _prune(bucket, now)
+        if not bucket.hits:
+            stale.append(key)
+    for key in stale:
+        _hits.pop(key, None)
+    overflow = len(_hits) - _MAX_BUCKETS
+    if overflow > 0:
+        oldest = sorted(_hits, key=lambda key: _hits[key].last_seen)[:overflow]
+        for key in oldest:
+            _hits.pop(key, None)
+
+
+def check_rate_limit(
+    identifier: str,
+    *,
+    scope: str = "default",
+    max_requests: int = _DEFAULT_MAX,
+    window: float = _DEFAULT_WINDOW,
+) -> bool:
+    """Return whether ``identifier`` may make another request in ``scope``."""
+    if max_requests <= 0 or window <= 0:
+        return False
     now = time.monotonic()
+    key = (scope, identifier[:128])
     with _lock:
-        dq = _hits[ip]
-        # Drop timestamps that have fallen out of the sliding window.
-        while dq and now - dq[0] > window:
-            dq.popleft()
-        if len(dq) >= max_requests:
+        bucket = _hits.get(key)
+        if bucket is None:
+            bucket = _Bucket(deque(), now, window)
+            _hits[key] = bucket
+        bucket.window = window
+        bucket.last_seen = now
+        _prune(bucket, now)
+        if len(bucket.hits) >= max_requests:
+            _bound_memory(now)
             return False
-        dq.append(now)
-        # Bound memory: occasionally sweep emptied buckets.
-        if len(_hits) > 5000:
-            for k in [k for k, v in _hits.items() if not v]:
-                _hits.pop(k, None)
+        bucket.hits.append(now)
+        _bound_memory(now)
         return True
 
 
-def check_global_rate_limit(*, max_requests: int = _GLOBAL_MAX, window: float = _GLOBAL_WINDOW) -> bool:
-    """Sliding-window cap across every caller combined. The per-IP limiter gives
-    good UX for honest users; this guarantees the Gemini quota can't be drained
-    by an attacker rotating spoofed X-Forwarded-For headers."""
+def check_global_rate_limit(
+    *,
+    scope: str = "default",
+    max_requests: int = _DEFAULT_GLOBAL_MAX,
+    window: float = _DEFAULT_GLOBAL_WINDOW,
+) -> bool:
+    """Sliding-window cap for all callers combined within one feature scope."""
+    if max_requests <= 0 or window <= 0:
+        return False
     now = time.monotonic()
     with _lock:
-        while _global_hits and now - _global_hits[0] > window:
-            _global_hits.popleft()
-        if len(_global_hits) >= max_requests:
+        bucket = _global_hits.get(scope)
+        if bucket is None:
+            bucket = _Bucket(deque(), now, window)
+            _global_hits[scope] = bucket
+        bucket.window = window
+        bucket.last_seen = now
+        _prune(bucket, now)
+        if len(bucket.hits) >= max_requests:
             return False
-        _global_hits.append(now)
+        bucket.hits.append(now)
         return True
+
+
+def reset_rate_limits() -> None:
+    """Clear process-local state. Intended for tests and controlled maintenance."""
+    with _lock:
+        _hits.clear()
+        _global_hits.clear()

@@ -1,122 +1,185 @@
-"""
-color_analytics.py
-非同步、best-effort 的電影主色調萃取服務。
-使用 scikit-learn KMeans，不使用 ColorThief。
-"""
+"""Best-effort movie-poster palette extraction using httpx and Pillow."""
+from __future__ import annotations
 
 import io
 import logging
-import requests
-import numpy as np
+from urllib.parse import urlsplit
+
+import httpx
 from PIL import Image
-from sklearn.cluster import KMeans
 
 logger = logging.getLogger(__name__)
 
-# ── 品質過濾常數 ──────────────────────────────────────────
-MIN_SATURATION = 50   # 過濾近灰色（0–255 scale）
-MIN_VALUE      = 20   # 過濾過暗顏色
-MAX_VALUE      = 235  # 過濾過亮顏色（近白）
-N_COLORS       = 5    # 萃取顏色數量
-IMAGE_RESIZE   = (200, 300)  # 縮圖加速，符合海報 2:3 比例
+# Quality filters (0-255 scale), preserved from the previous KMeans version.
+MIN_SATURATION = 50
+MIN_VALUE = 20
+MAX_VALUE = 235
+N_COLORS = 5
+IMAGE_RESIZE = (200, 300)
+CANDIDATE_COLORS = N_COLORS * 3
+MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
+MAX_SOURCE_PIXELS = 40_000_000
+
+
+def _safe_url_host(image_url: str) -> str:
+    try:
+        return urlsplit(image_url).hostname or "unknown"
+    except ValueError:
+        return "unknown"
+
 
 def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
     return "#{:02X}{:02X}{:02X}".format(*rgb)
 
+
 def _color_distance(rgb1: tuple[int, int, int], rgb2: tuple[int, int, int]) -> float:
     return sum((a - b) ** 2 for a, b in zip(rgb1, rgb2)) ** 0.5
 
+
 def _is_quality_color(rgb: tuple[int, int, int]) -> bool:
-    """過濾低品質顏色（過暗、過亮、近灰）"""
-    r, g, b = rgb
-    # 簡易 HSV Value
-    v = max(r, g, b)
-    # 簡易 Saturation
-    s = (max(r, g, b) - min(r, g, b)) if v > 0 else 0
-    return MIN_VALUE < v < MAX_VALUE and s >= MIN_SATURATION
+    """Filter colors that are too dark, too bright, or nearly grey."""
+    value = max(rgb)
+    saturation = value - min(rgb) if value > 0 else 0
+    return MIN_VALUE < value < MAX_VALUE and saturation >= MIN_SATURATION
 
-def extract_palette_from_url(image_url: str) -> list[str] | None:
-    """
-    從 URL 下載圖片，萃取 top-N 主色調。
-    優先選擇高飽和度、中等亮度的「主視覺/特徵色」，而非大面積暗淡背景色。
-    成功回傳 hex list。
-    任何錯誤回傳 None，不 raise exception（best-effort）。
-    """
+
+def _download_image_bytes(
+    image_url: str,
+    *,
+    max_bytes: int = MAX_DOWNLOAD_BYTES,
+    client: httpx.Client | None = None,
+) -> bytes:
+    """Download an image with a hard byte cap; content-type is not trusted."""
+    if max_bytes < 1:
+        raise ValueError("max_bytes must be positive")
+    owns_client = client is None
+    http_client = client or httpx.Client(
+        timeout=httpx.Timeout(8.0, connect=5.0),
+        follow_redirects=True,
+    )
     try:
-        response = requests.get(image_url, timeout=8)
-        response.raise_for_status()
+        with http_client.stream("GET", image_url) as response:
+            response.raise_for_status()
+            content_length = response.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    declared_size = int(content_length)
+                except ValueError as exc:
+                    raise ValueError("invalid Content-Length") from exc
+                if declared_size < 0 or declared_size > max_bytes:
+                    raise ValueError("image response is too large")
 
-        img = Image.open(io.BytesIO(response.content)).convert("RGB")
-        img = img.resize(IMAGE_RESIZE, Image.LANCZOS)
+            content = bytearray()
+            for chunk in response.iter_bytes():
+                content.extend(chunk)
+                if len(content) > max_bytes:
+                    raise ValueError("image response is too large")
+            if not content:
+                raise ValueError("empty image response")
+            return bytes(content)
+    finally:
+        if owns_client:
+            http_client.close()
 
-        pixels = np.array(img).reshape(-1, 3).astype(float)
 
-        # KMeans 聚類
-        k = min(N_COLORS * 3, len(pixels))  # 多取幾個，以利篩選與排序
-        kmeans = KMeans(n_clusters=k, n_init=5, random_state=42)
-        kmeans.fit(pixels)
+def _extract_palette_from_image(image: Image.Image) -> list[str]:
+    """Quantize an already-decoded image and rank its colors deterministically."""
+    rgb_image = image.convert("RGB")
+    rgb_image.thumbnail(IMAGE_RESIZE, Image.Resampling.LANCZOS)
+    if rgb_image.width < 1 or rgb_image.height < 1:
+        raise ValueError("empty image")
 
-        labels      = kmeans.labels_
-        centers     = kmeans.cluster_centers_.astype(int)
-        counts      = np.bincount(labels)
+    quantized = rgb_image.quantize(
+        colors=CANDIDATE_COLORS,
+        method=Image.Quantize.MEDIANCUT,
+        dither=Image.Dither.NONE,
+    )
+    color_counts = quantized.getcolors(maxcolors=CANDIDATE_COLORS)
+    palette_data = quantized.getpalette()
+    if not color_counts or not palette_data:
+        raise ValueError("image quantization produced no colors")
 
-        # 計分邏輯：兼顧「佔比」與「飽和度/明度（視覺顯眼度）」
-        # score = 佔比 + 2.0 * 飽和度 * 明度偏好
-        cluster_scores = []
-        total_pixels = len(pixels)
-        for idx in range(len(centers)):
-            rgb = tuple(centers[idx])
-            r, g, b = rgb
-            v = max(r, g, b)
-            s = (max(r, g, b) - min(r, g, b)) if v > 0 else 0
+    candidates: list[tuple[float, int, tuple[int, int, int]]] = []
+    total_pixels = sum(count for count, _ in color_counts)
+    for count, palette_index in color_counts:
+        offset = palette_index * 3
+        rgb = tuple(palette_data[offset : offset + 3])
+        if len(rgb) != 3:
+            continue
+        value = max(rgb)
+        saturation = value - min(rgb) if value > 0 else 0
+        size_norm = count / total_pixels
+        sat_norm = saturation / 255.0
+        value_norm = value / 255.0
+        brightness_factor = 1.0 - abs(value_norm - 0.5)
+        score = size_norm + 2.0 * sat_norm * brightness_factor
+        candidates.append((score, count, rgb))
 
-            size_norm = counts[idx] / total_pixels
-            sat_norm = s / 255.0
-            val_norm = v / 255.0
+    # Explicit tie-breakers keep output stable across runs and Pillow builds.
+    candidates.sort(key=lambda item: (-item[0], -item[1], item[2]))
 
-            # 讓亮度在 0.5 左右（中等亮度）的顏色獲得加權，避免極亮/極暗顏色搶戲
-            brightness_factor = 1.0 - abs(val_norm - 0.5)
+    selected: list[str] = []
+    selected_rgbs: list[tuple[int, int, int]] = []
+    for _, _, rgb in candidates:
+        if _is_quality_color(rgb) and all(
+            _color_distance(rgb, existing) > 60 for existing in selected_rgbs
+        ):
+            selected.append(_rgb_to_hex(rgb))
+            selected_rgbs.append(rgb)
+        if len(selected) == N_COLORS:
+            return selected
 
-            # 綜合計分：加重飽和度與明度係數，使其更具視覺張力
-            score = size_norm + 2.0 * sat_norm * brightness_factor
-            cluster_scores.append((score, idx, rgb))
-
-        # 依分數從高到低排序
-        cluster_scores.sort(key=lambda x: x[0], reverse=True)
-        sorted_idx = [x[1] for x in cluster_scores]
-
-        palette = []
-        palette_rgbs = []
-        fallback = []
-        for idx in sorted_idx:
-            rgb = tuple(centers[idx])
+    # Preserve the old fallback: relax quality, then distance, to return useful
+    # colors for unusually dark, pale, or low-saturation posters.
+    if len(selected) < N_COLORS:
+        for _, _, rgb in candidates:
             hex_color = _rgb_to_hex(rgb)
-            fallback.append(hex_color)
-            if _is_quality_color(rgb):
-                if all(_color_distance(rgb, existing) > 60 for existing in palette_rgbs):
-                    palette.append(hex_color)
-                    palette_rgbs.append(rgb)
-            if len(palette) == N_COLORS:
+            if hex_color not in selected and all(
+                _color_distance(rgb, existing) > 40 for existing in selected_rgbs
+            ):
+                selected.append(hex_color)
+                selected_rgbs.append(rgb)
+            if len(selected) == N_COLORS:
                 break
 
-        # Fallback: 確保在過濾過度時仍能補足 N_COLORS 個顏色
-        if len(palette) < N_COLORS:
-            for idx in sorted_idx:
-                rgb = tuple(centers[idx])
-                hex_color = _rgb_to_hex(rgb)
-                if hex_color not in palette:
-                    if all(_color_distance(rgb, existing) > 40 for existing in palette_rgbs):
-                        palette.append(hex_color)
-                        palette_rgbs.append(rgb)
-                if len(palette) == N_COLORS:
-                    break
+    return selected
 
+
+def _extract_palette_from_bytes(image_bytes: bytes) -> list[str]:
+    """Decode real image bytes, reject unreasonable dimensions, then extract."""
+    with Image.open(io.BytesIO(image_bytes)) as probe:
+        width, height = probe.size
+        if width < 1 or height < 1 or width * height > MAX_SOURCE_PIXELS:
+            raise ValueError("image dimensions are unreasonable")
+        probe.verify()
+
+    with Image.open(io.BytesIO(image_bytes)) as decoded:
+        # JPEG and other supporting decoders can reduce resolution during decode,
+        # avoiding a full-size RGB allocation before the 200x300 thumbnail.
+        decoded.draft("RGB", IMAGE_RESIZE)
+        return _extract_palette_from_image(decoded)
+
+
+def extract_palette_from_url(
+    image_url: str,
+    *,
+    client: httpx.Client | None = None,
+) -> list[str] | None:
+    """Download and extract up to five colors; return None on any failure."""
+    try:
+        image_bytes = _download_image_bytes(image_url, client=client)
+        palette = _extract_palette_from_bytes(image_bytes)
         if not palette:
-            logger.warning("color_analytics: no quality colors found for %s", image_url)
+            logger.warning(
+                "color_analytics: no colors found host=%s",
+                _safe_url_host(image_url),
+            )
             return None
-
-        return palette
-
-    except Exception as exc:
-        logger.error("color_analytics: extraction failed for %s — %s", image_url, exc)
+        return palette[:N_COLORS]
+    except Exception as exc:  # best-effort background enrichment
+        logger.warning(
+            "color_analytics: extraction failed host=%s error=%s",
+            _safe_url_host(image_url),
+            type(exc).__name__,
+        )
         return None

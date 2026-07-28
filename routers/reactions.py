@@ -18,7 +18,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from database import db_conn
 from models import ReactionCreate, ReactionSummary
 from notify import send_discord_alert
-from ratelimit import check_rate_limit, client_ip
+from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +58,25 @@ async def reaction_palette() -> dict:
 
 
 @router.get("/{review_id}/reactions", response_model=ReactionSummary)
-async def get_reactions(review_id: int, client_id: str | None = None):
+async def get_reactions(review_id: int, request: Request, client_id: str | None = None):
     """Public: reaction counts for a review (+ this visitor's pick, if any)."""
+    if not check_rate_limit(
+        client_ip(request), scope="reaction_read", max_requests=120, window=60
+    ) or not check_global_rate_limit(
+        scope="reaction_read", max_requests=3000, window=60
+    ):
+        raise HTTPException(status_code=429, detail="Too many requests")
+    safe_client_id = (client_id or "").strip()[:64] or None
 
     def _query() -> dict:
         with db_conn() as conn, conn.cursor() as cur:
-            return _summarize(cur, review_id, client_id)
+            cur.execute(
+                "SELECT 1 FROM reviews WHERE id = %s AND is_deleted = FALSE",
+                (review_id,),
+            )
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Review not found")
+            return _summarize(cur, review_id, safe_client_id)
 
     return await asyncio.to_thread(_query)
 
@@ -73,7 +86,11 @@ async def set_reaction(
     review_id: int, body: ReactionCreate, request: Request, background_tasks: BackgroundTasks
 ):
     """Public: set / switch / toggle-off this visitor's reaction on a review."""
-    if not check_rate_limit(client_ip(request), max_requests=30, window=60):
+    if not check_rate_limit(
+        client_ip(request), scope="reaction_write", max_requests=30, window=60
+    ) or not check_global_rate_limit(
+        scope="reaction_write", max_requests=600, window=60
+    ):
         raise HTTPException(status_code=429, detail="太快了，請稍候再試。")
 
     if body.emoji not in _ALLOWED:
@@ -86,7 +103,8 @@ async def set_reaction(
         with db_conn() as conn, conn.cursor() as cur:
             # Resolve the movie title (also guards against a missing review).
             cur.execute(
-                "SELECT m.title FROM reviews r JOIN movies m ON m.id = r.movie_id WHERE r.id = %s",
+                "SELECT m.title FROM reviews r JOIN movies m ON m.id = r.movie_id "
+                "WHERE r.id = %s AND r.is_deleted = FALSE",
                 (review_id,),
             )
             title_row = cur.fetchone()

@@ -2,13 +2,23 @@ import asyncio
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends, Request
 
 from database import get_db
 from services import tmdb as tmdb_service
 from routers.auth import verify_admin
+from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
 
 router = APIRouter(prefix="/api/movies", tags=["movies"])
+
+
+def _limit_external(request: Request, scope: str, *, per_ip: int = 30, global_max: int = 600):
+    if not check_rate_limit(
+        client_ip(request), scope=scope, max_requests=per_ip, window=60
+    ) or not check_global_rate_limit(
+        scope=scope, max_requests=global_max, window=60
+    ):
+        raise HTTPException(status_code=429, detail="External search limit reached; try again shortly")
 
 
 def _upsert_movie_and_genres(movie_data: dict[str, Any]) -> int:
@@ -93,15 +103,20 @@ def _upsert_movie_and_genres(movie_data: dict[str, Any]) -> int:
 
 
 @router.get("/search")
-async def search_movies(query: str = Query(..., min_length=1)):
+async def search_movies(
+    request: Request,
+    query: str = Query(..., min_length=2, max_length=100),
+):
     """Search TMDB across movies AND TV (each result tagged media_type/is_anime)."""
-    results = await tmdb_service.search_multi(query)
+    _limit_external(request, "tmdb_search", per_ip=30, global_max=500)
+    results = await tmdb_service.search_multi(query.strip())
     return results
 
 
 @router.get("/{tmdb_id}/recommendations")
-async def get_recommendations(tmdb_id: int):
+async def get_recommendations(tmdb_id: int, request: Request):
     """Get TMDB recommended movies for a given movie."""
+    _limit_external(request, "tmdb_recommendations", per_ip=20, global_max=400)
     try:
         results = await tmdb_service.get_recommendations(tmdb_id)
         return {"results": results}
@@ -110,8 +125,9 @@ async def get_recommendations(tmdb_id: int):
 
 
 @router.get("/{tmdb_id}/en")
-async def get_movie_en(tmdb_id: int):
+async def get_movie_en(tmdb_id: int, request: Request):
     """Fetch movie English overview from TMDB."""
+    _limit_external(request, "tmdb_overview", per_ip=30, global_max=600)
     try:
         return await tmdb_service.get_movie_overview_en(tmdb_id)
     except Exception as exc:
@@ -119,16 +135,18 @@ async def get_movie_en(tmdb_id: int):
 
 
 @router.get("/{tmdb_id}")
-async def get_movie(tmdb_id: int, media_type: str = Query("movie")):
-    """Fetch movie/TV details from TMDB and upsert into DB."""
+async def get_movie(
+    tmdb_id: int,
+    request: Request,
+    media_type: str = Query("movie", pattern="^(movie|tv)$"),
+):
+    """Fetch movie/TV details from TMDB without mutating the database."""
+    _limit_external(request, "tmdb_detail", per_ip=20, global_max=400)
     try:
         details = await tmdb_service.get_media_details(tmdb_id, media_type)
     except Exception as exc:
         raise HTTPException(status_code=404, detail="Title not found on TMDB") from exc
 
-    # Upsert in a thread since psycopg2 is synchronous
-    movie_id = await asyncio.to_thread(_upsert_movie_and_genres, details)
-    details["movie_id"] = movie_id
     return details
 
 @router.post("/migrate-zh")

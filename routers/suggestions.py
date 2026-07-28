@@ -51,8 +51,10 @@ async def create_suggestion(
 ):
     """Public: a visitor recommends a title. Throttled to keep spam out."""
     ip = client_ip(request)
-    if not check_rate_limit(ip, max_requests=5, window=60) or not check_global_rate_limit(
-        max_requests=60, window=60
+    if not check_rate_limit(
+        ip, scope="suggestion_create", max_requests=5, window=60
+    ) or not check_global_rate_limit(
+        scope="suggestion_create", max_requests=60, window=60
     ):
         raise HTTPException(status_code=429, detail="太多投稿了，請稍候再試。")
 

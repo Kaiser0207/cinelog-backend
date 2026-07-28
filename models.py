@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field
+
+
+RelatedTitle = Annotated[str, Field(max_length=300)]
 
 
 # ---------------------------------------------------------------------------
@@ -17,9 +20,9 @@ class MovieSearchResult(BaseModel):
     backdrop_path: Optional[str] = None
     release_date: Optional[str] = None
     overview: Optional[str] = None
-    genre_ids: list[int] = []
-    backdrops: list[str] = []
-    cast: list[dict] = []
+    genre_ids: list[int] = Field(default_factory=list)
+    backdrops: list[str] = Field(default_factory=list)
+    cast: list[dict] = Field(default_factory=list)
     # 'movie' | 'tv'. is_anime = Animation genre + Japanese origin.
     media_type: str = "movie"
     is_anime: bool = False
@@ -47,18 +50,18 @@ class MovieDetail(BaseModel):
     release_date: Optional[str] = None
     overview: Optional[str] = None
     runtime: Optional[int] = None
-    genres: list[GenreOut] = []
-    backdrops: list[str] = []
-    cast: list[dict] = []
-    directors: list[dict] = []
-    writers: list[dict] = []
+    genres: list[GenreOut] = Field(default_factory=list)
+    backdrops: list[str] = Field(default_factory=list)
+    cast: list[dict] = Field(default_factory=list)
+    directors: list[dict] = Field(default_factory=list)
+    writers: list[dict] = Field(default_factory=list)
     color_palette: Optional[list[str]] = None
     # TV / anime support
     media_type: str = "movie"
     is_anime: bool = False
     number_of_seasons: Optional[int] = None
     number_of_episodes: Optional[int] = None
-    seasons: list[SeasonOut] = []
+    seasons: list[SeasonOut] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -66,70 +69,70 @@ class MovieDetail(BaseModel):
 # ---------------------------------------------------------------------------
 
 class EpisodeScore(BaseModel):
-    season_number: int
-    episode_number: int
+    season_number: int = Field(ge=0)
+    episode_number: int = Field(ge=1)
     score: Optional[float] = Field(None, ge=0, le=10)
-    note: Optional[str] = None
+    note: Optional[str] = Field(None, max_length=5000)
 
 
 class SeasonReview(BaseModel):
     """Per-season block for series/anime: its own write-up + soundtrack."""
-    season_number: int
-    review_text: Optional[str] = None
-    spotify_track_id: Optional[str] = None
-    spotify_track_name: Optional[str] = None
-    spotify_artist_name: Optional[str] = None
+    season_number: int = Field(ge=0)
+    review_text: Optional[str] = Field(None, max_length=100000)
+    spotify_track_id: Optional[str] = Field(None, max_length=300)
+    spotify_track_name: Optional[str] = Field(None, max_length=500)
+    spotify_artist_name: Optional[str] = Field(None, max_length=500)
 
 
 class ReviewCreate(BaseModel):
-    tmdb_id: int
-    media_type: Optional[str] = "movie"  # 'movie' | 'tv'
+    tmdb_id: int = Field(gt=0)
+    media_type: Literal["movie", "tv"] = "movie"
     # Series/anime use a single overall score instead of the 6 movie dimensions.
     overall_score: Optional[float] = Field(None, ge=0, le=10)
-    season_reviews: list[SeasonReview] = []
-    review_text: Optional[str] = None
-    review_font: Optional[str] = "Outfit"
-    spotify_track_id: Optional[str] = None
-    spotify_track_name: Optional[str] = None
-    spotify_artist_name: Optional[str] = None
+    season_reviews: list[SeasonReview] = Field(default_factory=list, max_length=100)
+    review_text: Optional[str] = Field(None, max_length=100000)
+    review_font: Optional[str] = Field("Outfit", max_length=100)
+    spotify_track_id: Optional[str] = Field(None, max_length=300)
+    spotify_track_name: Optional[str] = Field(None, max_length=500)
+    spotify_artist_name: Optional[str] = Field(None, max_length=500)
     emotion: Optional[float] = Field(None, ge=0, le=10)
     pacing: Optional[float] = Field(None, ge=0, le=10)
     acting: Optional[float] = Field(None, ge=0, le=10)
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
     story: Optional[float] = Field(None, ge=0, le=10)
-    watch_dates: list[str] = []
-    cast_info: list[dict] = []
-    directors_info: list[dict] = []
-    writers_info: list[dict] = []
-    ai_recommendation: Optional[str] = None
-    ai_related_movies: list[str] = []
-    custom_backdrop_url: Optional[str] = None
-    episode_scores: list[EpisodeScore] = []
+    watch_dates: list[date] = Field(default_factory=list, max_length=100)
+    cast_info: list[dict] = Field(default_factory=list, max_length=100)
+    directors_info: list[dict] = Field(default_factory=list, max_length=50)
+    writers_info: list[dict] = Field(default_factory=list, max_length=50)
+    ai_recommendation: Optional[str] = Field(None, max_length=20000)
+    ai_related_movies: list[RelatedTitle] = Field(default_factory=list, max_length=20)
+    custom_backdrop_url: Optional[str] = Field(None, max_length=2048)
+    episode_scores: list[EpisodeScore] = Field(default_factory=list, max_length=5000)
 
 
 class ReviewUpdate(BaseModel):
-    review_text: Optional[str] = None
-    review_font: Optional[str] = None
-    spotify_track_id: Optional[str] = None
-    spotify_track_name: Optional[str] = None
-    spotify_artist_name: Optional[str] = None
+    review_text: Optional[str] = Field(None, max_length=100000)
+    review_font: Optional[str] = Field(None, max_length=100)
+    spotify_track_id: Optional[str] = Field(None, max_length=300)
+    spotify_track_name: Optional[str] = Field(None, max_length=500)
+    spotify_artist_name: Optional[str] = Field(None, max_length=500)
     emotion: Optional[float] = Field(None, ge=0, le=10)
     pacing: Optional[float] = Field(None, ge=0, le=10)
     acting: Optional[float] = Field(None, ge=0, le=10)
     cinematography: Optional[float] = Field(None, ge=0, le=10)
     soundtrack: Optional[float] = Field(None, ge=0, le=10)
     story: Optional[float] = Field(None, ge=0, le=10)
-    ai_recommendation: Optional[str] = None
-    ai_related_movies: list[str] = []
-    custom_backdrop_url: Optional[str] = None
-    cast_info: list[dict] = []
-    directors_info: list[dict] = []
-    writers_info: list[dict] = []
-    watch_dates: Optional[list[str]] = None
-    episode_scores: Optional[list[EpisodeScore]] = None
+    ai_recommendation: Optional[str] = Field(None, max_length=20000)
+    ai_related_movies: list[RelatedTitle] = Field(default_factory=list, max_length=20)
+    custom_backdrop_url: Optional[str] = Field(None, max_length=2048)
+    cast_info: list[dict] = Field(default_factory=list, max_length=100)
+    directors_info: list[dict] = Field(default_factory=list, max_length=50)
+    writers_info: list[dict] = Field(default_factory=list, max_length=50)
+    watch_dates: Optional[list[date]] = Field(None, max_length=100)
+    episode_scores: Optional[list[EpisodeScore]] = Field(None, max_length=5000)
     overall_score: Optional[float] = Field(None, ge=0, le=10)
-    season_reviews: Optional[list[SeasonReview]] = None
+    season_reviews: Optional[list[SeasonReview]] = Field(None, max_length=100)
 
 
 class MovieInReview(BaseModel):
@@ -140,13 +143,13 @@ class MovieInReview(BaseModel):
     runtime: Optional[int] = None
     release_date: Optional[str] = None
     overview: Optional[str] = None
-    genres: list[GenreOut] = []
+    genres: list[GenreOut] = Field(default_factory=list)
     color_palette: Optional[list[str]] = None
     media_type: str = "movie"
     is_anime: bool = False
     number_of_seasons: Optional[int] = None
     number_of_episodes: Optional[int] = None
-    seasons: list[SeasonOut] = []
+    seasons: list[SeasonOut] = Field(default_factory=list)
 
 
 class ReviewResponse(BaseModel):
@@ -166,20 +169,20 @@ class ReviewResponse(BaseModel):
     entertainment_score: Optional[float] = None
     cinematic_score: Optional[float] = None
     total_score: Optional[float] = None
-    watch_dates: list[str] = []
+    watch_dates: list[str] = Field(default_factory=list)
     watch_count: int = 0
     is_deleted: bool = False
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
-    cast_info: list[dict] = []
-    directors_info: list[dict] = []
-    writers_info: list[dict] = []
+    cast_info: list[dict] = Field(default_factory=list)
+    directors_info: list[dict] = Field(default_factory=list)
+    writers_info: list[dict] = Field(default_factory=list)
     ai_recommendation: Optional[str] = None
-    ai_related_movies: list[str] = []
+    ai_related_movies: list[str] = Field(default_factory=list)
     custom_backdrop_url: Optional[str] = None
-    episode_scores: list[dict] = []
+    episode_scores: list[dict] = Field(default_factory=list)
     overall_score: Optional[float] = None
-    season_reviews: list[dict] = []
+    season_reviews: list[dict] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +190,7 @@ class ReviewResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 class WatchDateAdd(BaseModel):
-    watched_date: str
+    watched_date: date
 
 
 # ---------------------------------------------------------------------------
@@ -201,8 +204,8 @@ class AIScores(BaseModel):
     cinematography: float = Field(..., ge=0, le=10)
     soundtrack: float = Field(..., ge=0, le=10)
     story: float = Field(..., ge=0, le=10)
-    recommendation: Optional[str] = None
-    related_movies: list[str] = []
+    recommendation: Optional[str] = Field(None, max_length=20000)
+    related_movies: list[RelatedTitle] = Field(default_factory=list, max_length=20)
 
 
 # ---------------------------------------------------------------------------
@@ -222,12 +225,12 @@ class SpotifyTrack(BaseModel):
 # ---------------------------------------------------------------------------
 
 class SuggestionCreate(BaseModel):
-    title: str
-    tmdb_id: Optional[int] = None
-    media_type: Optional[str] = "movie"  # 'movie' | 'tv'
-    poster_path: Optional[str] = None
-    note: Optional[str] = None
-    submitter_name: Optional[str] = None
+    title: str = Field(min_length=1, max_length=300)
+    tmdb_id: Optional[int] = Field(None, gt=0)
+    media_type: Literal["movie", "tv"] = "movie"
+    poster_path: Optional[str] = Field(None, max_length=2048)
+    note: Optional[str] = Field(None, max_length=1000)
+    submitter_name: Optional[str] = Field(None, max_length=60)
 
 
 class SuggestionResponse(BaseModel):
@@ -243,7 +246,7 @@ class SuggestionResponse(BaseModel):
 
 
 class SuggestionStatusUpdate(BaseModel):
-    status: str  # 'new' | 'adopted' | 'dismissed'
+    status: Literal["new", "adopted", "dismissed"]
 
 
 # ---------------------------------------------------------------------------
@@ -251,11 +254,11 @@ class SuggestionStatusUpdate(BaseModel):
 # ---------------------------------------------------------------------------
 
 class ReactionCreate(BaseModel):
-    emoji: str
-    client_id: str
+    emoji: str = Field(min_length=1, max_length=16)
+    client_id: str = Field(min_length=1, max_length=64)
 
 
 class ReactionSummary(BaseModel):
-    counts: dict[str, int] = {}
+    counts: dict[str, int] = Field(default_factory=dict)
     total: int = 0
     your_reaction: Optional[str] = None
