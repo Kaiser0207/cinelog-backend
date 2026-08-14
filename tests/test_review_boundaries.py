@@ -48,6 +48,21 @@ def _generator(conn):
     yield conn
 
 
+def test_computed_scores_preserve_one_decimal_precision():
+    entertainment, cinematic, total = reviews._compute_scores(
+        emotion=8.2,
+        pacing=8.4,
+        acting=8.1,
+        cinematography=8.2,
+        soundtrack=8.3,
+        story=8.4,
+    )
+
+    assert entertainment == 8.3
+    assert cinematic == 8.3
+    assert total == 8.3
+
+
 def test_public_review_detail_query_excludes_deleted(monkeypatch):
     cursor = Cursor(fetchone=None)
     monkeypatch.setattr(reviews, "get_db", lambda: _generator(Conn(cursor)))

@@ -31,9 +31,9 @@ router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 # Score helpers
 # ---------------------------------------------------------------------------
 
-def _round_half(value: float) -> float:
-    """Round to nearest 0.5."""
-    return math.floor(value * 2 + 0.5) / 2
+def _round_tenth(value: float) -> float:
+    """Round to the nearest tenth using conventional half-up rounding."""
+    return math.floor(value * 10 + 0.5) / 10
 
 
 def _compute_scores(
@@ -50,16 +50,16 @@ def _compute_scores(
     total: float | None = None
 
     if emotion is not None and pacing is not None:
-        entertainment = _round_half((emotion + pacing) / 2)
+        entertainment = _round_tenth((emotion + pacing) / 2)
     if acting is not None and cinematography is not None and soundtrack is not None:
         cine_dims = [acting, cinematography, soundtrack]
         if story is not None:
             cine_dims.append(story)
-        cinematic = _round_half(sum(cine_dims) / len(cine_dims))
+        cinematic = _round_tenth(sum(cine_dims) / len(cine_dims))
     if entertainment is not None and cinematic is not None:
         # 1/3 entertainment + 2/3 cinematic → each of the 6 sub-dimensions
         # carries an equal 1/6 weight in the total.
-        total = _round_half((entertainment + 2 * cinematic) / 3)
+        total = _round_tenth((entertainment + 2 * cinematic) / 3)
 
     return entertainment, cinematic, total
 

@@ -7,6 +7,11 @@ import pytest
 from services import gemini
 
 
+def test_ai_scores_preserve_one_decimal_precision():
+    assert gemini._round_tenth(8.26) == 8.3
+    assert gemini._round_tenth(8.24) == 8.2
+
+
 def test_client_initialization_is_lazy_and_requires_a_key(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setattr(gemini, "_client", None)
