@@ -7,3 +7,11 @@ venv/
 node_modules/
 coverage/
 htmlcov/
+*.log
+err.txt
+out.txt
+*.db
+test.json
+test_genres.txt
+scratch_*.py
+
