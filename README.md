@@ -40,9 +40,32 @@ missing/short/reused as the password, or passkey settings still point at localho
 API docs (`/docs`, `/redoc`, `/openapi.json`) are also disabled in production.
 
 Useful optional settings include `DB_POOL_MIN=1`, `DB_POOL_MAX=10`,
+`DB_CONNECT_TIMEOUT=10` (seconds to wait for a new database connection),
 `JWT_TTL_HOURS=24`, `TRUST_PROXY_HEADERS=true` on Render,
 `RATE_LIMIT_MAX_BUCKETS=5000`, `MAX_UPLOAD_BYTES=8388608`, `LOG_LEVEL=INFO`, and
 `DISCORD_WEBHOOK_URL`.
+
+### CORS for preview deployments
+
+`ALLOWED_ORIGINS` is an exact list, which cannot cover preview deployments whose
+hostname changes with every build. `ALLOWED_ORIGIN_REGEX` is an optional regular
+expression checked in addition to that list. The whole `Origin` value must match it,
+and an expression that does not compile aborts startup. When it is unset, CORS
+behaves exactly as before.
+
+Vercel preview hostnames look like `<project>-<hash>-<scope>.vercel.app` and
+`<project>-git-<branch>-<scope>.vercel.app`, where `<scope>` is the account or team
+slug. To allow only this project's previews, keep both the project prefix and the
+scope suffix (replace `your-scope` with the real slug):
+
+```
+ALLOWED_ORIGIN_REGEX=https://cinerooms-[a-z0-9-]+-your-scope\.vercel\.app
+```
+
+Do not drop the scope: anyone can create a Vercel project whose name starts with
+`cinerooms-`. Passkey login stays tied to `RP_ID`/`RP_EXPECTED_ORIGIN`, so a preview
+origin can only sign in with the admin password. Remove the variable once the preview
+is no longer needed.
 
 ## Local development and tests
 
@@ -66,6 +89,16 @@ python3 -m compileall -q .
 `pytest.ini` restricts collection to `tests/`; the older root-level `test_*.py` files
 are manual scripts and are not part of CI.
 
+Tests that need PostgreSQL are skipped unless `TEST_DATABASE_URL` is set. Point it at
+any disposable server with a role that may create databases; each test creates its
+own `t_cinelog_*` database and drops it afterwards, and never writes to the database
+named in the URL:
+
+```bash
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres \
+  uv run --with-requirements requirements-dev.txt pytest
+```
+
 ## Database lifecycle
 
 Startup creates base tables and applies ordered, transactional migrations recorded in
@@ -81,6 +114,31 @@ Endpoints:
   expected source revision is actually live (`local` outside Render).
 - `GET /api/reviews/reactions/palette`: latest-feature deployment probe; `200` confirms
   the reactions API version is live.
+
+## Backup and restore
+
+`GET /api/admin/export` (admin token required) downloads
+`cinerooms-backup-YYYYMMDD-HHMM.json`: every table in the `public` schema except
+`admin_passkeys`, `auth_challenges` and `ai_usage_logs`, read in one read-only
+snapshot. Soft-deleted reviews are included. Tables and columns are discovered at
+request time, so later migrations are covered automatically. Each table carries its
+column types, its rows and a row count.
+
+`scripts/restore_export.py` loads such a file into an empty database, meaning every
+table in the file is either missing or has no rows:
+
+```bash
+python scripts/restore_export.py backup.json --database-url postgresql://... --verify-only
+python scripts/restore_export.py backup.json --database-url postgresql://... --yes
+```
+
+Missing tables are created from this checkout's schema, up to the migrations recorded
+in the file. The whole restore is one transaction: rows are inserted in foreign-key
+order, sequences are moved past the restored ids, and every table is read back and
+compared with the file before commit. A column that exists in the file but not in the
+target is an error, never dropped silently. `--verify-only` performs the same restore
+and checks and then rolls back, which proves a backup file is usable without keeping
+the data. Passkeys are not exported; register them again after a restore.
 
 ## Render deployment order
 
@@ -101,8 +159,9 @@ the service scales to multiple workers, add a shared gateway or Redis-backed lim
 
 ## GitHub Actions
 
-`Backend CI` installs the pinned tools in `requirements-dev.txt`, runs pytest,
-compiles all Python sources, checks production/test modules with Ruff's Pyflakes
+`Backend CI` installs the pinned tools in `requirements-dev.txt`, runs pytest
+(with a `postgres:16` service container for the database tests), compiles all Python
+sources, checks production/test modules with Ruff's Pyflakes
 rules (`--select F`), and audits `requirements.txt` with pip-audit on pushes, pull
 requests and manual runs.
 
