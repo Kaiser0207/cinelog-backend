@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import logging
 import asyncio
 import json
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -95,9 +96,27 @@ _allowed_origins = [
     for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173").split(",")
     if o.strip()
 ]
+
+
+def _allowed_origin_regex() -> str | None:
+    """Optional ALLOWED_ORIGIN_REGEX for origins that cannot be listed ahead of
+    time, such as per-deployment preview URLs. The whole Origin must match."""
+    pattern = os.getenv("ALLOWED_ORIGIN_REGEX", "").strip()
+    if not pattern:
+        return None
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise RuntimeError(
+            f"ALLOWED_ORIGIN_REGEX is not a valid regular expression: {exc}"
+        ) from exc
+    return pattern
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins,
+    allow_origin_regex=_allowed_origin_regex(),
     allow_credentials=False,
     allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
