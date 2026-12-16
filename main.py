@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import close_pool, database_ready, init_db
-from routers import auth, movies, reviews, ai, upload, suggestions, reactions
+from routers import auth, movies, reviews, ai, upload, suggestions, reactions, admin
 from routers import spotify as spotify_router
 from fastapi.responses import FileResponse, JSONResponse
 from routers.upload import get_local_upload_path
@@ -139,6 +139,7 @@ app.include_router(spotify_router.router)
 app.include_router(upload.router)
 app.include_router(suggestions.router)
 app.include_router(reactions.router)
+app.include_router(admin.router)
 
 @app.get("/uploads/{filename}")
 async def get_uploaded_file(filename: str):
