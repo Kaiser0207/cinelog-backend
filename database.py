@@ -43,6 +43,10 @@ def get_pool() -> psycopg2.pool.ThreadedConnectionPool:
                     minconn=minconn,
                     maxconn=maxconn,
                     dsn=DATABASE_URL,
+                    # Without a limit libpq waits out the kernel's TCP retries
+                    # (minutes) when the database host silently drops packets,
+                    # and startup hangs with the port still closed.
+                    connect_timeout=_pool_size("DB_CONNECT_TIMEOUT", 10),
                 )
     return _pool
 
