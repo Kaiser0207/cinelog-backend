@@ -157,18 +157,58 @@ def test_film_dates_are_still_rewritten_as_given(client, admin_headers, add_film
     assert rows(db) == [("2026-02-02", None, None, None), ("2026-02-02", None, None, None), ("2026-03-03", None, None, None)]
 
 
-def test_a_series_counts_as_one_title_and_its_days_are_not_rewatches():
+def _series(days_and_seasons, **extra):
+    """A library item for a series: [(day, season)], season None for a day without episode numbers."""
+    return {
+        "id": 2, "media_type": "tv", "total_score": None, "genres": ["劇情"], "directors": ["S"],
+        "watch_dates": list(dict.fromkeys(day for day, _ in days_and_seasons)),
+        "episodes": [{"date": day, "season": season, "from": 1, "to": 1} for day, season in days_and_seasons if season is not None],
+        **extra,
+    }
+
+
+def test_a_season_followed_over_several_days_is_one_viewing():
     film = {"id": 1, "media_type": "movie", "total_score": 8.0, "watch_dates": ["2026-03-01", "2026-05-01"], "genres": ["劇情"], "directors": ["D"]}
-    series = {"id": 2, "media_type": "tv", "total_score": None, "watch_dates": ["2026-12-15", "2026-12-16", "2026-12-17"], "genres": ["劇情"], "directors": ["S"]}
+    series = _series([("2026-12-15", 1), ("2026-12-16", 1), ("2026-12-17", 1)])
     today = date(2026, 12, 17)
     payload = stats.build_stats([series, film], "2026", today)
-    assert (payload["films"], payload["series"], payload["watches"]) == (2, 1, 5)
+    assert (payload["films"], payload["series"], payload["watches"]) == (2, 1, 3)
     assert payload["rewatched"] == [{"id": 1, "count": 2}]
-    assert payload["years"] == [{"year": "2026", "watches": 5, "films": 2, "series": 1}]
-    assert payload["months"][11] == {"month": 12, "count": 3, "ids": [2, 2, 2]}
+    assert payload["years"] == [{"year": "2026", "watches": 3, "films": 2, "series": 1}]
+    assert payload["months"][11] == {"month": 12, "count": 1, "ids": [2]}
 
     total = stats.build_wrap([series, film], "2026", today)["cards"][0]
-    assert (total["type"], total["watches"], total["films"], total["series"]) == ("total", 5, 2, 1)
+    assert (total["type"], total["watches"], total["films"], total["series"]) == ("total", 3, 2, 1)
+
+
+def test_a_series_counts_once_per_season_per_month():
+    today = date(2027, 1, 20)
+    # Two seasons in one month: two. One of them on the very same day as the other: still two.
+    two_seasons = _series([("2026-12-01", 1), ("2026-12-05", 1), ("2026-12-05", 2), ("2026-12-09", 2)])
+    assert stats.build_stats([two_seasons], "2026", today)["months"][11] == {"month": 12, "count": 2, "ids": [2, 2]}
+
+    # One season across two months: once in each, and so once in each year here.
+    across = _series([("2026-12-30", 1), ("2026-12-31", 1), ("2027-01-01", 1), ("2027-01-02", 1)])
+    payload = stats.build_stats([across], "all", today)
+    assert payload["watches"] == 2
+    assert payload["years"] == [
+        {"year": "2027", "watches": 1, "films": 1, "series": 1},
+        {"year": "2026", "watches": 1, "films": 1, "series": 1},
+    ]
+    assert payload["rewatched"] == []
+
+    # Days kept without episode numbers count together, once a month, apart from the numbered ones.
+    plain = _series([("2026-11-02", None), ("2026-11-09", None), ("2026-11-20", 1), ("2026-12-01", None)])
+    months = stats.build_stats([plain], "2026", today)["months"]
+    assert (months[10]["count"], months[11]["count"]) == (2, 1)
+
+
+def test_the_year_in_review_dates_a_series_by_its_last_day_that_month():
+    today = date(2027, 1, 20)
+    series = _series([("2026-12-14", 1), ("2026-12-16", 1)], total_score=9.0)
+    cards = {card["type"]: card for card in stats.build_wrap([series], "2026", today)["cards"]}
+    assert cards["total"]["watches"] == 1
+    assert cards["top"]["watched_on"] == "2026-12-16"
 
 
 def test_logging_refreshes_the_episode_counts_of_a_series_still_airing(client, admin_headers, fake_tmdb, db):

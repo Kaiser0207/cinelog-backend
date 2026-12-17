@@ -6,8 +6,10 @@ return plain data. Nothing here touches the database or the clock, so every
 rule can be tested with hand-written items.
 
 A year is defined by watch dates: a film watched in 2025 and again in 2026
-belongs to both years, each counting only its own watches. Films without a
-score never count towards averages or the score distribution.
+belongs to both years, each counting only its own watches. A series (which
+also carries ``episodes``: ``date``, ``season``) counts once per season per
+month, however many days that took. Films without a score never count towards
+averages or the score distribution.
 """
 from __future__ import annotations
 
@@ -36,9 +38,35 @@ def _round1(value: float) -> float:
     return math.floor(value * 10 + 0.5) / 10
 
 
+def _is_series(item: dict) -> bool:
+    return item.get("media_type") == "tv"
+
+
+def _counted_days(item: dict) -> list[str]:
+    """The days a title counts as watched.
+
+    A film counts every day it was watched. A series counts once for each
+    season in each month, dated the last day that season was watched in that
+    month: a season followed over ten evenings is one viewing, not ten. Days
+    stored without episode numbers count together, once a month.
+    """
+    days = item["watch_dates"]
+    if not _is_series(item):
+        return days
+    seasons_on: dict[str, set] = {}
+    for run in item.get("episodes") or ():
+        seasons_on.setdefault(run["date"], set()).add(run["season"])
+    last: dict[tuple, str] = {}
+    for day in days:
+        for season in seasons_on.get(day, {None}):
+            key = (day[:7], season)
+            last[key] = max(day, last.get(key, ""))
+    return sorted(last.values())
+
+
 def _watches(items: list[dict]) -> list[tuple[str, dict]]:
     """Every (date, item) viewing, newest first."""
-    pairs = [(day, item) for item in items for day in item["watch_dates"]]
+    pairs = [(day, item) for item in items for day in _counted_days(item)]
     return sorted(pairs, key=lambda pair: (pair[0], pair[1]["id"]), reverse=True)
 
 
@@ -63,16 +91,12 @@ def _buckets(items: list[dict]) -> list[tuple[str, list[dict]]]:
     return [(label, [item for item in scored if test(item["total_score"])]) for label, test in BUCKETS]
 
 
-def _is_series(item: dict) -> bool:
-    return item.get("media_type") == "tv"
-
-
 def _series_count(items: list[dict]) -> int:
     return sum(1 for item in items if _is_series(item))
 
 
 def _rewatched(items: list[dict], watches: list[tuple[str, dict]]) -> list[dict]:
-    # A series spread over several days was watched once, not rewatched.
+    # A series seen over several months or seasons was watched once, not rewatched.
     counts = Counter(item["id"] for _, item in watches if not _is_series(item))
     again = [{"id": item["id"], "count": counts[item["id"]]} for item in items if counts[item["id"]] > 1]
     return sorted(again, key=lambda entry: -entry["count"])[:4]
