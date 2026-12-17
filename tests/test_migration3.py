@@ -1,0 +1,91 @@
+"""Migration 3 and the two init_db() safety changes."""
+import database
+
+
+class RecordingCursor:
+    def __init__(self, statements):
+        self.statements = statements
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def execute(self, statement, params=None):
+        self.statements.append(" ".join(statement.split()))
+
+    def fetchall(self):
+        return [(1,)]
+
+
+class RecordingPool:
+    def __init__(self):
+        self.statements = []
+        self.committed = False
+
+    def getconn(self):
+        return self
+
+    def putconn(self, conn):
+        pass
+
+    def cursor(self):
+        return RecordingCursor(self.statements)
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        raise AssertionError("init_db should not roll back here")
+
+
+def test_init_db_bounds_lock_waits_and_tolerates_a_concurrent_start(monkeypatch):
+    pool = RecordingPool()
+    monkeypatch.setattr(database, "get_pool", lambda: pool)
+    database.init_db()
+
+    assert pool.statements[0] == "SET LOCAL lock_timeout = '5s'"
+    inserts = [s for s in pool.statements if s.startswith("INSERT INTO schema_migrations")]
+    # Version 1 is reported as applied; the others are recorded.
+    assert len(inserts) == len(database.MIGRATIONS) - 1
+    assert all(s.endswith("ON CONFLICT DO NOTHING") for s in inserts)
+    assert pool.committed
+
+
+def test_migrations_are_ordered_and_migration_3_only_adds():
+    assert [version for version, _ in database.MIGRATIONS] == [1, 2, 3]
+    statements = [s.strip() for s in database.MIGRATIONS[2][1].split(";") if s.strip()]
+    for statement in statements:
+        first_line = " ".join(statement.split())
+        # Every statement adds a column or the new table; nothing else is allowed.
+        assert first_line.startswith(("ALTER TABLE movies ADD COLUMN IF NOT EXISTS", "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS", "CREATE TABLE IF NOT EXISTS review_drafts"))
+        # A new column must be nullable or the insert of an older release would fail.
+        assert not (first_line.startswith("ALTER") and "NOT NULL" in first_line)
+
+
+def test_schema_after_migration_3(db, app_db):
+    def columns(table):
+        return {
+            name: (data_type, default)
+            for name, data_type, default in db(
+                "SELECT column_name, data_type, column_default FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = %s", (table,)
+            )
+        }
+
+    movies, reviews, drafts = columns("movies"), columns("reviews"), columns("review_drafts")
+    for name in ("title_zh", "title_en", "original_title"):
+        assert movies[name] == ("text", None)
+    assert movies["backdrops"] == ("jsonb", "'[]'::jsonb")
+    assert movies["poster_colors"] == ("jsonb", None)
+    assert reviews["color_override"] == ("text", None)
+    assert reviews["preview"] == ("jsonb", None)
+    assert set(drafts) == {"key", "payload", "updated_at"}
+    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,)]
+
+    # Starting again changes nothing.
+    applied = db("SELECT version, applied_at FROM schema_migrations ORDER BY version")
+    database.init_db()
+    assert db("SELECT version, applied_at FROM schema_migrations ORDER BY version") == applied
+    assert db("SHOW lock_timeout") == [("0",)]

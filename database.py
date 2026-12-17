@@ -268,6 +268,24 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE reviews ADD COLUMN IF NOT EXISTS tldr_generated_at TIMESTAMPTZ;
         """,
     ),
+    (
+        # Additive only: older application versions keep working against it.
+        3,
+        """
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS title_zh TEXT;
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS title_en TEXT;
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS original_title TEXT;
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS backdrops JSONB DEFAULT '[]';
+        ALTER TABLE movies ADD COLUMN IF NOT EXISTS poster_colors JSONB;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS color_override TEXT;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS preview JSONB;
+        CREATE TABLE IF NOT EXISTS review_drafts (
+            key TEXT PRIMARY KEY,
+            payload JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+    ),
 )
 
 
@@ -277,6 +295,9 @@ def init_db():
     conn = pool.getconn()
     try:
         with conn.cursor() as cur:
+            # Fail the deploy quickly instead of queueing behind a long-held
+            # lock while every request to the table piles up behind this DDL.
+            cur.execute("SET LOCAL lock_timeout = '5s'")
             cur.execute(CREATE_TABLES_SQL)
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -289,7 +310,8 @@ def init_db():
                     continue
                 cur.execute(sql)
                 cur.execute(
-                    "INSERT INTO schema_migrations (version) VALUES (%s)",
+                    "INSERT INTO schema_migrations (version) VALUES (%s) "
+                    "ON CONFLICT DO NOTHING",
                     (version,),
                 )
                 logger.info("Applied database migration version=%s", version)

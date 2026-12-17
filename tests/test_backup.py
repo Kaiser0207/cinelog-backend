@@ -12,6 +12,7 @@ import pytest
 
 import database
 import main
+from conftest import run_sql
 from scripts import restore_export
 from services import backup
 
@@ -25,20 +26,10 @@ CONTENT_TABLES = {
     "episode_scores",
     "suggestions",
     "review_reactions",
+    "review_drafts",
     "schema_migrations",
 }
 REVIEW_TEXT = "第一幕很慢，但結尾值得 🎬✨\n「引號」與 'quotes' \\ 反斜線"
-
-
-def run_sql(url, statement, params=None):
-    """Run one statement in its own transaction; return rows when there are any."""
-    conn = psycopg2.connect(url)
-    try:
-        with conn, conn.cursor() as cur:
-            cur.execute(statement, params)
-            return cur.fetchall() if cur.description else None
-    finally:
-        conn.close()
 
 
 def seed_edge_cases(url):
@@ -158,6 +149,7 @@ def test_export_envelope_and_table_selection(app_db, client, admin_headers):
         "episode_scores": 2,
         "suggestions": 2,
         "review_reactions": 2,
+        "review_drafts": 0,
         "schema_migrations": len(database.MIGRATIONS),
     }
 
@@ -212,14 +204,14 @@ def test_export_picks_up_tables_added_later(app_db, client, admin_headers):
     run_sql(
         app_db,
         """
-        CREATE TABLE review_drafts (key TEXT PRIMARY KEY, payload JSONB NOT NULL);
-        INSERT INTO review_drafts VALUES ('b', '{"n": 2}'), ('a', '{"n": 1}');
+        CREATE TABLE later_notes (key TEXT PRIMARY KEY, payload JSONB NOT NULL);
+        INSERT INTO later_notes VALUES ('b', '{"n": 2}'), ('a', '{"n": 1}');
         CREATE TABLE no_key (label TEXT, amount NUMERIC(6, 2));
         INSERT INTO no_key VALUES ('y', 2.50), ('x', 1.05);
         """,
     )
     tables = export(client, admin_headers).json()["tables"]
-    assert [row["key"] for row in tables["review_drafts"]["rows"]] == ["a", "b"]
+    assert [row["key"] for row in tables["later_notes"]["rows"]] == ["a", "b"]
     assert tables["no_key"]["rows"] == [
         {"label": "x", "amount": "1.05"},
         {"label": "y", "amount": "2.50"},
@@ -356,14 +348,14 @@ def test_restore_reports_columns_the_target_lacks(app_db, make_database, client,
     seed_edge_cases(app_db)
     payload = export(client, admin_headers).json()
     movies = payload["tables"]["movies"]
-    movies["columns"].append({"name": "title_zh", "data_type": "text", "udt_name": "text"})
+    movies["columns"].append({"name": "later_column", "data_type": "text", "udt_name": "text"})
     for row in movies["rows"]:
-        row["title_zh"] = "只存在匯出檔的欄位"
+        row["later_column"] = "只存在匯出檔的欄位"
 
     target = make_database()
     with pytest.raises(restore_export.RestoreError) as exc:
         restore_export.restore(payload, target)
-    assert "movies.title_zh is missing from the target table" in str(exc.value)
+    assert "movies.later_column is missing from the target table" in str(exc.value)
     # The schema built for the attempt is rolled back with everything else.
     assert public_tables(target) == set()
 
@@ -399,15 +391,74 @@ def test_restore_rejects_inconsistent_files(app_db, make_database, client, admin
     assert public_tables(target) == set()
 
 
-def test_restore_builds_schema_only_up_to_the_exported_migrations(app_db, make_database, client, admin_headers):
+def test_restore_builds_schema_only_up_to_the_exported_migrations(make_database, client, admin_headers, monkeypatch):
+    # A backup taken before migration 3, restored with this checkout.
+    source = make_database()
+    run_sql(source, database.CREATE_TABLES_SQL)
+    run_sql(
+        source,
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, "
+        "applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+    )
+    for version, statements in database.MIGRATIONS:
+        if version <= 2:
+            run_sql(source, statements)
+            run_sql(source, "INSERT INTO schema_migrations (version) VALUES (%s)", (version,))
+    seed_edge_cases(source)
+    use_database(monkeypatch, source)
     payload = export(client, admin_headers).json()
-    migrations = payload["tables"]["schema_migrations"]
-    migrations["rows"] = [row for row in migrations["rows"] if row["version"] == 1]
-    migrations["count"] = 1
+    assert "review_drafts" not in payload["tables"]
+    assert "title_zh" not in {column["name"] for column in payload["tables"]["movies"]["columns"]}
 
     target = make_database()
     restore_export.restore(payload, target)
-    assert run_sql(target, "SELECT version FROM schema_migrations") == [(1,)]
+    assert run_sql(target, "SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,)]
+    assert "review_drafts" not in public_tables(target)
+
+    # Starting the application on the restored database applies what is missing
+    # and leaves the restored rows as they were.
+    use_database(monkeypatch, target)
+    database.init_db()
+    assert run_sql(target, "SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,)]
+    upgraded = export(client, admin_headers).json()["tables"]
+    for name, table in payload["tables"].items():
+        if name == "schema_migrations":
+            continue
+        columns = [column["name"] for column in table["columns"]]
+        assert [{c: row[c] for c in columns} for row in upgraded[name]["rows"]] == table["rows"]
+        assert upgraded[name]["json_nulls"] == table["json_nulls"]
+    assert {row["title_zh"] for row in upgraded["movies"]["rows"]} == {None}
+    assert {json.dumps(row["backdrops"]) for row in upgraded["movies"]["rows"]} == {"[]"}
+    assert upgraded["review_drafts"]["count"] == 0
+
+
+def test_round_trip_keeps_migration_3_data(app_db, make_database, client, admin_headers, monkeypatch):
+    seed_edge_cases(app_db)
+    run_sql(
+        app_db,
+        """
+        UPDATE movies SET title_zh = '神隱少女', title_en = 'Spirited Away',
+               original_title = '千と千尋の神隠し', backdrops = '["/a.jpg", "/b.jpg"]',
+               poster_colors = '{"v": 1, "body": [200, 30, 40], "foot": [20, 60, 180], "swatches": ["#e0523f"]}'
+         WHERE id = 3;
+        UPDATE reviews SET color_override = '#e0523f',
+               preview = '{"url": "https://audio-ssl.itunes.apple.com/x.m4a", "itunes_id": 123, "name": "主題曲"}'
+         WHERE id = 5;
+        INSERT INTO review_drafts (key, payload, updated_at) VALUES
+          ('review:5', '{"review_text": "草稿 ✍️", "scores": {"emotion": 9.5}}', '2026-12-01 10:00:00.123456+00'),
+          ('new:1423191', '{}', '2026-12-02 00:00:00+00');
+        """,
+    )
+    first = export(client, admin_headers).json()
+    assert first["tables"]["review_drafts"]["count"] == 2
+
+    target = make_database()
+    results = restore_export.restore(first, target)
+    assert all(result.ok for result in results)
+    assert run_sql(target, "SELECT MAX(version) FROM schema_migrations") == [(3,)]
+    use_database(monkeypatch, target)
+    assert export(client, admin_headers).json()["tables"] == first["tables"]
+    assert run_sql(target, "SELECT payload->'scores'->>'emotion' FROM review_drafts WHERE key = 'review:5'") == [("9.5",)]
 
 
 def test_verify_only_leaves_the_database_unchanged(app_db, make_database, client, admin_headers, monkeypatch, tmp_path, capsys):
