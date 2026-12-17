@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam, Back
 
 from psycopg2.extras import Json
 
-from database import get_db
+from database import db_conn, get_db
 from models import (
     GenreOut,
     MovieInReview,
@@ -17,6 +17,7 @@ from models import (
     ReviewResponse,
     ReviewUpdate,
     WatchDateAdd,
+    WatchEdit,
 )
 from routers.auth import verify_admin
 from services import library_cache, poster_colors
@@ -1499,5 +1500,79 @@ async def remove_watch_date(review_id: int, watch_id: int, _admin: str = Depends
         return {"success": True}
 
     result = await asyncio.to_thread(_remove)
+    library_cache.invalidate()
+    return result
+
+
+def _edit_watch(review_id: int, watch_id: int, body: WatchEdit) -> dict:
+    """Rewrite one watch record; returns it as it now reads.
+
+    The rules are the ones logging follows, so an edited library looks like
+    one that was logged that way from the start: a film has one record a day,
+    and a series' runs of one season that touch or overlap on a day are one
+    record. Moving a run onto such a day therefore joins them, and a record of
+    that day that names no episodes is taken over.
+    """
+    has_run = body.season is not None
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT m.media_type FROM reviews r JOIN movies m ON m.id = r.movie_id "
+            "WHERE r.id = %s AND r.is_deleted = FALSE",
+            (review_id,),
+        )
+        found = cur.fetchone()
+        if not found:
+            raise HTTPException(status_code=404, detail="Review not found")
+        is_series = (found[0] or "movie") == "tv"
+        if has_run and not is_series:
+            raise HTTPException(status_code=422, detail="season and episodes only apply to a series")
+
+        cur.execute(
+            "SELECT id, watched_date, season_number, episode_from, episode_to FROM watch_history "
+            "WHERE review_id = %s ORDER BY id FOR UPDATE",
+            (review_id,),
+        )
+        rows = cur.fetchall()
+        target = next((row for row in rows if row[0] == watch_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Watch date not found")
+        same_day = [row for row in rows if row[0] != watch_id and row[1] == body.watched_date]
+
+        absorbed: list[int] = []
+        if not has_run:
+            if target[2] is not None:
+                raise HTTPException(status_code=422, detail="This record names its episodes; send them with the edit")
+            if same_day:
+                raise HTTPException(status_code=409, detail="That day already has a record")
+            first = last = None
+        else:
+            first, last = body.episode_from, body.episode_to
+            joined = [
+                row for row in same_day
+                if row[2] == body.season and row[3] <= last + 1 and row[4] >= first - 1
+            ]
+            if joined:
+                first = min(first, *(row[3] for row in joined))
+                last = max(last, *(row[4] for row in joined))
+            absorbed = [row[0] for row in joined] + [row[0] for row in same_day if row[2] is None]
+
+        cur.execute(
+            "UPDATE watch_history SET watched_date = %s, season_number = %s, episode_from = %s, episode_to = %s "
+            "WHERE id = %s",
+            (body.watched_date, body.season, first, last, watch_id),
+        )
+        if absorbed:
+            cur.execute("DELETE FROM watch_history WHERE id = ANY(%s)", (absorbed,))
+    return {
+        "id": watch_id, "watched_date": str(body.watched_date),
+        "season": body.season, "episode_from": first, "episode_to": last,
+        "joined": len(absorbed),
+    }
+
+
+@router.put("/{review_id}/watch/{watch_id}")
+async def edit_watch(review_id: int, watch_id: int, body: WatchEdit, _admin: str = Depends(verify_admin)):
+    """Admin-only: change the day, and for a series the episodes, of one watch record."""
+    result = await asyncio.to_thread(_edit_watch, review_id, watch_id, body)
     library_cache.invalidate()
     return result

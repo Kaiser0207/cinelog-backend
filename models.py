@@ -284,6 +284,31 @@ class WatchDateAdd(BaseModel):
     watched_date: date
 
 
+class WatchEdit(BaseModel):
+    """One watch record as it should read after an edit.
+
+    A film's record is only its day. A series' record may also say which
+    episodes that day covered: one season and an unbroken run, all three
+    fields together or none of them.
+    """
+    watched_date: date
+    # Season 0 is what TMDB calls the specials.
+    season: Optional[int] = Field(None, ge=0, le=200)
+    episode_from: Optional[int] = Field(None, ge=1, le=5000)
+    episode_to: Optional[int] = Field(None, ge=1, le=5000)
+
+    @model_validator(mode="after")
+    def _check_episodes(self):
+        episodes = (self.season, self.episode_from, self.episode_to)
+        if all(value is None for value in episodes):
+            return self
+        if any(value is None for value in episodes):
+            raise ValueError("season, episode_from and episode_to go together")
+        if self.episode_from > self.episode_to:
+            raise ValueError("episode_from must not be after episode_to")
+        return self
+
+
 # ---------------------------------------------------------------------------
 # AI
 # ---------------------------------------------------------------------------
