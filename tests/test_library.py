@@ -10,7 +10,7 @@ from services import library_cache, poster_colors
 
 ITEM_KEYS = {
     "id", "catalog_number", "tmdb_id", "media_type", "is_anime", "title", "title_zh", "title_en",
-    "original_title", "poster_path", "backdrop_path", "release_year", "runtime", "genres",
+    "original_title", "poster_path", "backdrop_path", "cover_url", "release_year", "runtime", "genres",
     "directors", "cast", "total_score", "scores", "has_review", "is_featured", "has_music",
     "watch_dates", "colors", "created_at",
 }
@@ -41,7 +41,7 @@ def test_library_matches_the_contract(add_film, client, db):
     assert item == {
         "id": older, "catalog_number": 1, "tmdb_id": 10, "media_type": "movie", "is_anime": False,
         "title": "Older", "title_zh": "舊片", "title_en": None, "original_title": None,
-        "poster_path": "/a.jpg", "backdrop_path": None, "release_year": "2026", "runtime": 94,
+        "poster_path": "/a.jpg", "backdrop_path": None, "cover_url": None, "release_year": "2026", "runtime": 94,
         "genres": ["恐怖", "科幻", "冒險"], "directors": ["Zach Cregger"],
         "cast": [f"Actor {i}" for i in range(6)],
         "total_score": 9.4,
@@ -74,6 +74,17 @@ def test_partial_scores_and_manual_colour(add_film, client, db):
     }
     assert item["total_score"] == 7.0
     assert item["colors"]["c"] == "#224488" and item["colors"]["manual"] is True
+
+
+def test_the_cover_picked_in_the_editor_comes_with_the_item(add_film, client, db):
+    picked = add_film(1, "Picked")
+    cleared = add_film(2, "Cleared")
+    add_film(3, "Never")
+    db("UPDATE reviews SET custom_backdrop_url = %s WHERE id = %s", ("https://image.tmdb.org/t/p/w1280/mine.jpg", picked))
+    # The editor stores an empty string when the cover goes back to automatic.
+    db("UPDATE reviews SET custom_backdrop_url = '' WHERE id = %s", (cleared,))
+    covers = {item["title"]: item["cover_url"] for item in client.get("/api/library").json()["items"]}
+    assert covers == {"Picked": "https://image.tmdb.org/t/p/w1280/mine.jpg", "Cleared": None, "Never": None}
 
 
 def test_library_is_one_query_and_then_cached(add_film, client, query_log):

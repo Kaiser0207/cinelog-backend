@@ -41,6 +41,7 @@ _LIBRARY_SQL = """
 SELECT r.id, r.created_at, r.review_text, r.season_reviews, r.is_featured,
        r.emotion, r.pacing, r.acting, r.cinematography, r.soundtrack, r.story,
        r.overall_score, r.cast_info, r.directors_info, r.color_override, r.preview,
+       r.custom_backdrop_url,
        m.tmdb_id, m.media_type, m.is_anime, m.title, m.title_zh, m.title_en,
        m.original_title, m.poster_path, m.backdrop_path, m.release_date, m.runtime,
        m.poster_colors, m.seasons, m.number_of_episodes,
@@ -74,6 +75,7 @@ def _library_item(row: tuple) -> dict:
         review_id, created_at, review_text, season_reviews, is_featured,
         emotion, pacing, acting, cinematography, soundtrack, story,
         overall_score, cast_info, directors_info, color_override, preview,
+        custom_backdrop_url,
         tmdb_id, media_type, is_anime, title, title_zh, title_en,
         original_title, poster_path, backdrop_path, release_date, runtime,
         stored_colors, seasons, number_of_episodes, catalog_number, genres, watch_rows,
@@ -98,6 +100,9 @@ def _library_item(row: tuple) -> dict:
         "original_title": original_title,
         "poster_path": poster_path,
         "backdrop_path": backdrop_path,
+        # The still picked in the editor, as a full address; the catalogue's
+        # backdrop_path is the fallback when there is none.
+        "cover_url": custom_backdrop_url or None,
         "release_year": (release_date or "")[:4] or None,
         "runtime": runtime,
         "genres": list(genres),
