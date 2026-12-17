@@ -535,3 +535,58 @@ def test_restore_script_runs_as_a_command(app_db, make_database, client, admin_h
     again = run("--yes")
     assert again.returncode == 1
     assert "not empty" in again.stderr
+
+
+# ---------------------------------------------------------------------------
+# The scheduled backup: the same file, opened by a key of its own
+# ---------------------------------------------------------------------------
+
+BACKUP_KEY = "k" * 40
+
+
+def test_scheduled_export_does_not_exist_until_a_key_is_set(client, admin_headers, monkeypatch):
+    monkeypatch.delenv("BACKUP_TOKEN", raising=False)
+    assert client.get("/api/admin/export/scheduled").status_code == 404
+    # Not even for the owner, and not for a key too short to be a secret.
+    assert client.get("/api/admin/export/scheduled", headers=admin_headers).status_code == 404
+    monkeypatch.setenv("BACKUP_TOKEN", "short")
+    assert client.get("/api/admin/export/scheduled", headers={"X-Backup-Token": "short"}).status_code == 404
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Backup-Token": "wrong" * 8}, {"X-Backup-Token": BACKUP_KEY + "x"}])
+def test_scheduled_export_refuses_anything_but_the_key(client, monkeypatch, headers):
+    monkeypatch.setenv("BACKUP_TOKEN", BACKUP_KEY)
+    response = client.get("/api/admin/export/scheduled", headers=headers)
+    assert response.status_code == 403
+    assert "tables" not in response.text
+
+
+def test_an_admin_session_is_not_the_backup_key(client, admin_headers, monkeypatch):
+    monkeypatch.setenv("BACKUP_TOKEN", BACKUP_KEY)
+    assert client.get("/api/admin/export/scheduled", headers=admin_headers).status_code == 403
+
+
+def test_scheduled_export_is_the_same_backup(app_db, client, admin_headers, monkeypatch):
+    seed_edge_cases(app_db)
+    monkeypatch.setenv("BACKUP_TOKEN", BACKUP_KEY)
+    scheduled = client.get("/api/admin/export/scheduled", headers={"X-Backup-Token": BACKUP_KEY})
+    assert scheduled.status_code == 200
+    assert scheduled.headers["cache-control"] == "no-store"
+    by_hand = export(client, admin_headers).json()
+    payload = scheduled.json()
+    assert payload["tables"] == by_hand["tables"]
+    assert payload["format_version"] == by_hand["format_version"]
+
+
+def test_the_backup_key_opens_nothing_else(client, monkeypatch):
+    monkeypatch.setenv("BACKUP_TOKEN", BACKUP_KEY)
+    key = {"X-Backup-Token": BACKUP_KEY, "Authorization": f"Bearer {BACKUP_KEY}"}
+    assert client.get("/api/admin/export", headers=key).status_code == 403
+    assert client.get("/api/admin/backfill/status", headers=key).status_code == 403
+
+
+def test_scheduled_export_is_rate_limited(client, monkeypatch):
+    monkeypatch.setenv("BACKUP_TOKEN", BACKUP_KEY)
+    codes = [client.get("/api/admin/export/scheduled", headers={"X-Backup-Token": "nope" * 10}).status_code for _ in range(8)]
+    assert codes[:6] == [403] * 6
+    assert codes[6:] == [429, 429]

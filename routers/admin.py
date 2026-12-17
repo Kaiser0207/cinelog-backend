@@ -2,7 +2,8 @@
 
 ``GET /api/admin/export`` downloads every content table as one JSON file so the
 site owner can keep an offline backup. ``scripts/restore_export.py`` loads that
-file back into an empty database.
+file back into an empty database. ``GET /api/admin/export/scheduled`` hands the
+same file to a daily backup job that holds a key of its own (``BACKUP_TOKEN``).
 
 The backfill endpoints fill columns added after a film was saved. Nothing runs
 on its own: the owner reads the status, previews the changes with a dry run,
@@ -12,7 +13,9 @@ empty, so it can be repeated and can never replace an existing value.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -23,6 +26,7 @@ from fastapi.responses import Response
 from psycopg2.extras import Json
 
 from database import db_conn
+from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
 from routers.auth import verify_admin
 from services import library_cache
 from services import tmdb as tmdb_service
@@ -32,9 +36,40 @@ from services.poster_store import preview_poster_colors
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
+# A key shorter than this is treated as not set: it would be guessable.
+_BACKUP_TOKEN_MIN = 32
+
+
 @router.get("/export")
 async def export_all_data(request: Request, _admin: str = Depends(verify_admin)):
     """Admin-only: download a full backup of the site's content tables."""
+    return await _export_response(request)
+
+
+@router.get("/export/scheduled")
+async def export_for_schedule(request: Request):
+    """The same backup, for a scheduled job that is not the owner signing in.
+
+    The job sends ``X-Backup-Token``; it must equal the ``BACKUP_TOKEN``
+    environment variable. That key opens this one address and nothing else: it
+    cannot write, and it is not an admin session. While the variable is unset
+    (or too short to be a secret) the address answers 404, so a deployment that
+    never asked for scheduled backups has nothing to guess at.
+    """
+    expected = os.environ.get("BACKUP_TOKEN", "")
+    if len(expected) < _BACKUP_TOKEN_MIN:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not check_rate_limit(
+        client_ip(request), scope="scheduled_backup", max_requests=6, window=3600
+    ) or not check_global_rate_limit(scope="scheduled_backup", max_requests=12, window=3600):
+        raise HTTPException(status_code=429, detail="Too many backup requests; try again later")
+    given = request.headers.get("x-backup-token", "")
+    if not hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    return await _export_response(request)
+
+
+async def _export_response(request: Request) -> Response:
     exported_at = datetime.now(timezone.utc)
     app_version = request.app.version
 
