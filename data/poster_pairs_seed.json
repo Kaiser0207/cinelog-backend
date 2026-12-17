@@ -1,0 +1,525 @@
+{
+ "note": "Body and foot colours of the films that predate stored poster colours, keyed by TMDB id. These are the values the site owner reviewed; they are used as-is instead of re-sampling those posters.",
+ "pairs": {
+  "1083381": {
+   "title": "Backrooms",
+   "body": [
+    135,
+    115,
+    37
+   ],
+   "foot": [
+    201,
+    192,
+    157
+   ]
+  },
+  "1379266": {
+   "title": "國寶",
+   "body": [
+    152,
+    104,
+    77
+   ],
+   "foot": [
+    155,
+    148,
+    146
+   ]
+  },
+  "254320": {
+   "title": "The Lobster",
+   "body": [
+    176,
+    167,
+    141
+   ],
+   "foot": [
+    140,
+    142,
+    127
+   ]
+  },
+  "1228710": {
+   "title": "The Mandalorian and Grogu",
+   "body": [
+    154,
+    84,
+    46
+   ],
+   "foot": [
+    197,
+    193,
+    175
+   ]
+  },
+  "936075": {
+   "title": "Michael",
+   "body": [
+    56,
+    34,
+    30
+   ],
+   "foot": [
+    133,
+    119,
+    114
+   ]
+  },
+  "838240": {
+   "title": "Robot Dreams",
+   "body": [
+    157,
+    115,
+    105
+   ],
+   "foot": [
+    177,
+    170,
+    166
+   ]
+  },
+  "1102883": {
+   "title": "Mother Mary",
+   "body": [
+    117,
+    18,
+    31
+   ],
+   "foot": [
+    112,
+    104,
+    102
+   ]
+  },
+  "1314481": {
+   "title": "The Devil Wears Prada 2",
+   "body": [
+    178,
+    49,
+    48
+   ],
+   "foot": [
+    150,
+    148,
+    147
+   ]
+  },
+  "1304313": {
+   "title": "Lee Cronin's The Mummy",
+   "body": [
+    62,
+    43,
+    30
+   ],
+   "foot": [
+    168,
+    160,
+    154
+   ]
+  },
+  "1325734": {
+   "title": "The Drama",
+   "body": [
+    106,
+    73,
+    52
+   ],
+   "foot": [
+    18,
+    33,
+    40
+   ]
+  },
+  "1226863": {
+   "title": "The Super Mario Galaxy Movie",
+   "body": [
+    50,
+    76,
+    133
+   ],
+   "foot": [
+    180,
+    85,
+    107
+   ]
+  },
+  "687163": {
+   "title": "Project Hail Mary",
+   "body": [
+    32,
+    65,
+    74
+   ],
+   "foot": [
+    129,
+    94,
+    73
+   ]
+  },
+  "1327819": {
+   "title": "Hoppers",
+   "body": [
+    231,
+    178,
+    13
+   ],
+   "foot": [
+    143,
+    145,
+    127
+   ]
+  },
+  "858024": {
+   "title": "Hamnet",
+   "body": [
+    39,
+    41,
+    20
+   ],
+   "foot": [
+    73,
+    48,
+    36
+   ]
+  },
+  "83533": {
+   "title": "Avatar: Fire and Ash",
+   "body": [
+    97,
+    51,
+    38
+   ],
+   "foot": [
+    123,
+    112,
+    109
+   ]
+  },
+  "1084242": {
+   "title": "Zootopia 2",
+   "body": [
+    217,
+    218,
+    217
+   ],
+   "foot": [
+    73,
+    113,
+    140
+   ]
+  },
+  "1242898": {
+   "title": "Predator: Badlands",
+   "body": [
+    25,
+    42,
+    49
+   ],
+   "foot": [
+    154,
+    151,
+    140
+   ]
+  },
+  "967941": {
+   "title": "Wicked: For Good",
+   "body": [
+    145,
+    120,
+    55
+   ],
+   "foot": [
+    119,
+    117,
+    128
+   ]
+  },
+  "1078605": {
+   "title": "Weapons",
+   "body": [
+    13,
+    26,
+    45
+   ],
+   "foot": [
+    79,
+    18,
+    40
+   ]
+  },
+  "1136867": {
+   "title": "Materialists",
+   "body": [
+    136,
+    92,
+    63
+   ],
+   "foot": [
+    224,
+    219,
+    219
+   ]
+  },
+  "1275779": {
+   "title": "Disclosure Day",
+   "body": [
+    175,
+    189,
+    183
+   ],
+   "foot": [
+    80,
+    105,
+    108
+   ]
+  },
+  "1430077": {
+   "title": "Hokum",
+   "body": [
+    70,
+    51,
+    39
+   ],
+   "foot": [
+    50,
+    47,
+    46
+   ]
+  },
+  "1084244": {
+   "title": "Toy Story 5",
+   "body": [
+    143,
+    96,
+    76
+   ],
+   "foot": [
+    29,
+    156,
+    217
+   ]
+  },
+  "617126": {
+   "title": "The Fantastic 4: First Steps",
+   "body": [
+    42,
+    111,
+    132
+   ],
+   "foot": [
+    123,
+    94,
+    72
+   ]
+  },
+  "1022787": {
+   "title": "Elio",
+   "body": [
+    51,
+    74,
+    138
+   ],
+   "foot": [
+    118,
+    71,
+    141
+   ]
+  },
+  "1205515": {
+   "title": "Sorry, Baby",
+   "body": [
+    146,
+    188,
+    213
+   ],
+   "foot": [
+    206,
+    212,
+    218
+   ]
+  },
+  "1280738": {
+   "title": "火遮眼",
+   "body": [
+    41,
+    114,
+    104
+   ],
+   "foot": [
+    147,
+    36,
+    28
+   ]
+  },
+  "1081003": {
+   "title": "Supergirl",
+   "body": [
+    135,
+    62,
+    40
+   ],
+   "foot": [
+    41,
+    77,
+    125
+   ]
+  },
+  "1315772": {
+   "title": "Minions & Monsters",
+   "body": [
+    244,
+    202,
+    72
+   ],
+   "foot": [
+    178,
+    39,
+    48
+   ]
+  },
+  "1212763": {
+   "title": "Evil Dead Burn",
+   "body": [
+    103,
+    44,
+    21
+   ],
+   "foot": [
+    187,
+    160,
+    150
+   ]
+  },
+  "1368337": {
+   "title": "The Odyssey",
+   "body": [
+    60,
+    109,
+    140
+   ],
+   "foot": [
+    52,
+    46,
+    34
+   ]
+  },
+  "1317512": {
+   "title": "世界的主人",
+   "body": [
+    188,
+    142,
+    124
+   ],
+   "foot": [
+    151,
+    157,
+    150
+   ]
+  },
+  "1553969": {
+   "title": "再生家族",
+   "body": [
+    58,
+    82,
+    118
+   ],
+   "foot": [
+    77,
+    92,
+    68
+   ]
+  },
+  "969681": {
+   "title": "Spider-Man: Brand New Day",
+   "body": [
+    142,
+    84,
+    66
+   ],
+   "foot": [
+    231,
+    223,
+    205
+   ]
+  },
+  "1586876": {
+   "title": "劇場版 吉伊卡哇 人魚島的秘密",
+   "body": [
+    43,
+    114,
+    159
+   ],
+   "foot": [
+    176,
+    192,
+    202
+   ]
+  },
+  "1101383": {
+   "title": "The End of Oak Street",
+   "body": [
+    73,
+    78,
+    36
+   ],
+   "foot": [
+    127,
+    126,
+    120
+   ]
+  },
+  "1339713": {
+   "title": "Obsession",
+   "body": [
+    49,
+    32,
+    28
+   ],
+   "foot": [
+    90,
+    84,
+    82
+   ]
+  },
+  "950028": {
+   "title": "The Invite",
+   "body": [
+    100,
+    88,
+    61
+   ],
+   "foot": [
+    206,
+    201,
+    192
+   ]
+  },
+  "1329016": {
+   "title": "Tony",
+   "body": [
+    225,
+    75,
+    51
+   ],
+   "foot": [
+    42,
+    44,
+    23
+   ]
+  },
+  "1423191": {
+   "title": "Resident Evil",
+   "body": [
+    89,
+    30,
+    32
+   ],
+   "foot": [
+    46,
+    55,
+    60
+   ]
+  }
+ }
+}

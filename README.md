@@ -39,6 +39,11 @@ intentionally fails when the admin password is empty, `JWT_SECRET` is
 missing/short/reused as the password, or passkey settings still point at localhost.
 API docs (`/docs`, `/redoc`, `/openapi.json`) are also disabled in production.
 
+Optional settings for the redesign endpoints: `SITE_URL` (frontend origin used in RSS and
+share-page links, default `https://cinerooms.vercel.app`), `PUBLIC_API_URL` (this API's
+origin for `og:image`; Render's own `RENDER_EXTERNAL_URL` is used when it is unset), and
+`TMDB_BASE_URL` / `ITUNES_BASE_URL` to point at stand-in servers in local testing.
+
 Useful optional settings include `DB_POOL_MIN=1`, `DB_POOL_MAX=10`,
 `DB_CONNECT_TIMEOUT=10` (seconds to wait for a new database connection),
 `JWT_TTL_HOURS=24`, `TRUST_PROXY_HEADERS=true` on Render,
@@ -114,6 +119,50 @@ Endpoints:
   expected source revision is actually live (`local` outside Render).
 - `GET /api/reviews/reactions/palette`: latest-feature deployment probe; `200` confirms
   the reactions API version is live.
+
+## Redesign API
+
+Endpoints added for the redesigned client. Every original endpoint is unchanged apart
+from extra keys in some responses. Migration 3 only adds nullable columns and the
+`review_drafts` table, so an older release keeps working against the upgraded database.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/library` | Every visible film in one response; one query, cached in-process, `ETag` + `Cache-Control: no-cache` |
+| `GET /api/stats`, `GET /api/stats/wrap` | Statistics and the year-in-review cards, computed from the library (dates in Asia/Taipei) |
+| `GET /api/search` | Which films match a query and in which field, with a snippet |
+| `POST /api/log` | Admin: record a watch; creates a bare entry for a new film |
+| `GET /api/colors/swatches` | Admin: the main colours a poster offers |
+| `GET/PUT/DELETE /api/drafts/{key}`, `GET /api/drafts` | Admin: editor autosave |
+| `GET /api/music/preview-search`, `POST /api/reviews/{id}/preview/refresh` | iTunes 30-second previews |
+| `GET /api/admin/backfill/status`, `POST /api/admin/backfill` | Admin: fill columns added after a film was saved |
+| `GET /og/review/{id}.png`, `GET /share/review/{id}`, `GET /rss.xml` | Link preview image, crawler page, feed |
+
+The library cache is dropped by `services.library_cache.invalidate()`, which every
+endpoint that changes what the library shows calls after its transaction commits. A new
+write endpoint must do the same.
+
+Film colours come from `movies.poster_colors` (the poster's two characteristic colours)
+and are turned into the full colour set on every read by `services/poster_colors.py`.
+`data/poster_pairs_seed.json` holds the reviewed pairs of the films that predate the
+column; `data/preview_seed.json` holds their hand-checked track previews.
+
+### Backfilling existing films
+
+Nothing is backfilled automatically. Signed in as admin:
+
+1. `GET /api/admin/backfill/status` shows how many films lack each column.
+2. `POST /api/admin/backfill?dry_run=1` lists every value it would write.
+3. `POST /api/admin/backfill?dry_run=0` writes them. `fields=` limits the run to any of
+   `titles,backdrops,colors,previews`.
+
+Each write is an `UPDATE` of one column guarded by `WHERE <column> IS NULL` (or an empty
+backdrop list). It never goes through the film upsert, so stored titles and posters
+cannot change, and running it again changes nothing. Titles and backdrops need
+`TMDB_API_KEY`; without it those two are reported as errors and the rest still runs.
+
+The link-preview image uses Big Shoulders Display (`assets/fonts/`, SIL Open Font
+License 1.1; the licence text is alongside the font).
 
 ## Backup and restore
 

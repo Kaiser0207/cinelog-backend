@@ -9,7 +9,8 @@ from models import MovieSearchResult, MovieDetail, GenreOut, SeasonOut
 load_dotenv()
 
 TMDB_API_KEY = os.getenv("TMDB_API_KEY", "")
-TMDB_BASE_URL = "https://api.themoviedb.org/3"
+# Overridable so tests and local setups can point at a stand-in server.
+TMDB_BASE_URL = (os.getenv("TMDB_BASE_URL") or "https://api.themoviedb.org/3").rstrip("/")
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
 
 # Movie genre ids → 繁中. TV uses a partly different set (10759 動作冒險, 10765
@@ -35,6 +36,48 @@ def detect_anime(genre_ids, origin_country=None, original_language=None) -> bool
     has_animation = ANIMATION_GENRE_ID in (genre_ids or [])
     is_japanese = ("JP" in (origin_country or [])) or (original_language == "ja")
     return bool(has_animation and is_japanese)
+
+
+_CHINESE_LANGUAGES = {"zh", "cn"}
+
+
+def localized_titles(data: dict[str, Any], *, title_key: str, original_key: str) -> dict[str, str | None]:
+    """Pick the Traditional Chinese, English and original titles of a title.
+
+    ``data`` is a zh-TW detail response with ``translations`` appended;
+    ``title_key`` is ``title`` for films and ``name`` for series. Each value is
+    None when TMDB has nothing suitable. Simplified Chinese is never used: a
+    missing Taiwan title falls back to Hong Kong, then to nothing.
+    """
+    translations = data.get("translations", {}).get("translations", [])
+
+    def translated(language: str, regions: tuple[str | None, ...]) -> str | None:
+        for region in regions:
+            for entry in translations:
+                if entry.get("iso_639_1") != language:
+                    continue
+                if region is not None and entry.get("iso_3166_1") != region:
+                    continue
+                value = ((entry.get("data") or {}).get(title_key) or "").strip()
+                if value:
+                    return value
+        return None
+
+    original = (data.get(original_key) or "").strip() or None
+    listed = (data.get(title_key) or "").strip() or None
+    original_language = data.get("original_language")
+    title_en = translated("en", ("US", None)) or (original if original_language == "en" else None)
+
+    title_zh = translated("zh", ("TW",))
+    if title_zh is None:
+        if original_language in _CHINESE_LANGUAGES:
+            title_zh = original
+        elif listed and listed not in (original, title_en):
+            title_zh = listed
+        else:
+            # The zh-TW response only echoed another language's title.
+            title_zh = translated("zh", ("HK",))
+    return {"title_zh": title_zh, "title_en": title_en, "original_title": original}
 
 
 def poster_url(path: str | None, size: str = "w500") -> str | None:
@@ -172,6 +215,7 @@ async def get_movie_details(tmdb_id: int) -> dict[str, Any]:
         writers=writers,
         media_type="movie",
         is_anime=detect_anime(genre_ids, original_language=original_lang),
+        **localized_titles(data, title_key="title", original_key="original_title"),
     )
     return detail.model_dump()
 
@@ -371,6 +415,7 @@ async def get_tv_details(tmdb_id: int) -> dict[str, Any]:
         number_of_seasons=data.get("number_of_seasons"),
         number_of_episodes=data.get("number_of_episodes"),
         seasons=seasons,
+        **localized_titles(data, title_key="name", original_key="original_name"),
     )
     return detail.model_dump()
 

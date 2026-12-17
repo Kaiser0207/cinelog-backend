@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 RelatedTitle = Annotated[str, Field(max_length=300)]
+
+_HEX_COLOUR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_APPLE_HOST_SUFFIXES = (".itunes.apple.com", ".mzstatic.com", "music.apple.com")
 
 
 # ---------------------------------------------------------------------------
@@ -62,11 +67,47 @@ class MovieDetail(BaseModel):
     number_of_seasons: Optional[int] = None
     number_of_episodes: Optional[int] = None
     seasons: list[SeasonOut] = Field(default_factory=list)
+    # Stored alongside ``title`` so the interface can show either language.
+    title_zh: Optional[str] = None
+    title_en: Optional[str] = None
+    original_title: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
 # Reviews
 # ---------------------------------------------------------------------------
+
+class PreviewTrack(BaseModel):
+    """A 30-second iTunes preview attached to a review."""
+    url: str = Field(max_length=2048)
+    itunes_id: Optional[int] = Field(None, gt=0)
+    name: Optional[str] = Field(None, max_length=500)
+    artist: Optional[str] = Field(None, max_length=500)
+    album: Optional[str] = Field(None, max_length=500)
+    apple_url: Optional[str] = Field(None, max_length=2048)
+    artwork: Optional[str] = Field(None, max_length=2048)
+
+    @field_validator("url", "apple_url", "artwork")
+    @classmethod
+    def _apple_https_url(cls, value: Optional[str]) -> Optional[str]:
+        # The server later requests the preview URL itself, so it must not be
+        # possible to store an address that points anywhere else.
+        if value is None:
+            return value
+        parts = urlsplit(value)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or parts.username or parts.password or not host.endswith(_APPLE_HOST_SUFFIXES):
+            raise ValueError("must be an https URL on an Apple media host")
+        return value
+
+
+def _hex_colour(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    if not _HEX_COLOUR_RE.match(value):
+        raise ValueError("must be a #rrggbb colour")
+    return value.lower()
+
 
 class EpisodeScore(BaseModel):
     season_number: int = Field(ge=0)
@@ -109,6 +150,11 @@ class ReviewCreate(BaseModel):
     ai_related_movies: list[RelatedTitle] = Field(default_factory=list, max_length=20)
     custom_backdrop_url: Optional[str] = Field(None, max_length=2048)
     episode_scores: list[EpisodeScore] = Field(default_factory=list, max_length=5000)
+    # Hand-picked main colour; must be one of the film's swatches.
+    color_override: Optional[str] = None
+    preview: Optional[PreviewTrack] = None
+
+    _check_colour = field_validator("color_override")(_hex_colour)
 
 
 class ReviewUpdate(BaseModel):
@@ -131,8 +177,28 @@ class ReviewUpdate(BaseModel):
     writers_info: list[dict] = Field(default_factory=list, max_length=50)
     watch_dates: Optional[list[date]] = Field(None, max_length=100)
     episode_scores: Optional[list[EpisodeScore]] = Field(None, max_length=5000)
+    # overall_score, color_override and preview distinguish "omitted" (leave the
+    # stored value) from an explicit null (clear it) via model_fields_set.
     overall_score: Optional[float] = Field(None, ge=0, le=10)
     season_reviews: Optional[list[SeasonReview]] = Field(None, max_length=100)
+    color_override: Optional[str] = None
+    preview: Optional[PreviewTrack] = None
+
+    _check_colour = field_validator("color_override")(_hex_colour)
+
+
+class LogEntry(BaseModel):
+    """Quick diary entry: which film, which day, optionally a score and colour."""
+    tmdb_id: int = Field(gt=0)
+    watched_date: date
+    overall_score: Optional[float] = Field(None, ge=0, le=10)
+    color_override: Optional[str] = None
+
+    _check_colour = field_validator("color_override")(_hex_colour)
+
+
+class DraftBody(BaseModel):
+    payload: dict[str, Any]
 
 
 class MovieInReview(BaseModel):

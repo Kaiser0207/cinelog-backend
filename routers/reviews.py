@@ -7,6 +7,8 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query as QueryParam, BackgroundTasks, Request
 
+from psycopg2.extras import Json
+
 from database import get_db
 from models import (
     GenreOut,
@@ -17,8 +19,10 @@ from models import (
     WatchDateAdd,
 )
 from routers.auth import verify_admin
+from services import library_cache, poster_colors
 from services import tmdb as tmdb_service
 from services.color_analytics import extract_palette_from_url
+from services.poster_store import ensure_poster_colors
 from ratelimit import check_rate_limit, check_global_rate_limit, client_ip
 import logging
 
@@ -64,6 +68,62 @@ def _compute_scores(
     return entertainment, cinematic, total
 
 
+def resolve_scores(
+    media_type: str | None,
+    emotion: float | None,
+    pacing: float | None,
+    acting: float | None,
+    cinematography: float | None,
+    soundtrack: float | None,
+    story: float | None,
+    overall_score: float | None,
+) -> tuple[float | None, float | None, float | None]:
+    """Return (entertainment_score, cinematic_score, total_score) for a review.
+
+    The one rule every endpoint shares. Series keep their single manual score.
+    A film's total is computed from its dimension scores whenever they are
+    enough; a film logged with only an overall score falls back to that.
+    """
+    if media_type == "tv":
+        return None, None, overall_score
+    entertainment, cinematic, total = _compute_scores(
+        emotion, pacing, acting, cinematography, soundtrack, story
+    )
+    if total is None:
+        total = overall_score
+    return entertainment, cinematic, total
+
+
+def has_review_text(review_text: str | None, season_reviews: Any) -> bool:
+    """Whether there is any write-up, as opposed to a bare diary entry."""
+    if review_text and review_text.strip():
+        return True
+    if isinstance(season_reviews, list):
+        return any(
+            isinstance(season, dict) and (season.get("review_text") or "").strip()
+            for season in season_reviews
+        )
+    return False
+
+
+# Same rule as resolve_scores() for ORDER BY. Unscored reviews sort last.
+_COMPUTED_TOTAL_SQL = (
+    "CASE WHEN r.emotion IS NOT NULL AND r.pacing IS NOT NULL "
+    "AND r.acting IS NOT NULL AND r.cinematography IS NOT NULL "
+    "AND r.soundtrack IS NOT NULL THEN "
+    "((r.emotion + r.pacing) / 2.0 + 2.0 * "
+    "((r.acting + r.cinematography + r.soundtrack + COALESCE(r.story, 0)) "
+    "/ (CASE WHEN r.story IS NULL THEN 3.0 ELSE 4.0 END))) / 3.0 END"
+)
+_EPISODE_AVERAGE_SQL = "(SELECT AVG(es.score) FROM episode_scores es WHERE es.review_id = r.id)"
+RATING_ORDER_SQL = (
+    "CASE WHEN m.media_type = 'tv' "
+    f"THEN COALESCE(r.overall_score, {_EPISODE_AVERAGE_SQL}, {_COMPUTED_TOTAL_SQL}, 0) "
+    f"ELSE COALESCE({_COMPUTED_TOTAL_SQL}, r.overall_score, {_EPISODE_AVERAGE_SQL}, 0) "
+    "END DESC"
+)
+
+
 # ---------------------------------------------------------------------------
 # DB helper: upsert movie + genres (reused from movies router logic)
 # ---------------------------------------------------------------------------
@@ -78,9 +138,10 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
                 """
                 INSERT INTO movies (
                     tmdb_id, title, runtime, backdrop_path, poster_path, release_date, overview,
-                    media_type, is_anime, number_of_seasons, number_of_episodes, seasons
+                    media_type, is_anime, number_of_seasons, number_of_episodes, seasons,
+                    title_zh, title_en, original_title, backdrops
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tmdb_id) DO UPDATE SET
                     title = EXCLUDED.title,
                     runtime = EXCLUDED.runtime,
@@ -92,7 +153,14 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
                     is_anime = EXCLUDED.is_anime,
                     number_of_seasons = EXCLUDED.number_of_seasons,
                     number_of_episodes = EXCLUDED.number_of_episodes,
-                    seasons = EXCLUDED.seasons
+                    seasons = EXCLUDED.seasons,
+                    -- Filled once; later saves never replace a stored value.
+                    title_zh = COALESCE(movies.title_zh, EXCLUDED.title_zh),
+                    title_en = COALESCE(movies.title_en, EXCLUDED.title_en),
+                    original_title = COALESCE(movies.original_title, EXCLUDED.original_title),
+                    backdrops = CASE
+                        WHEN movies.backdrops IS NULL OR movies.backdrops = '[]'::jsonb
+                        THEN EXCLUDED.backdrops ELSE movies.backdrops END
                 RETURNING id
                 """,
                 (
@@ -108,6 +176,10 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
                     movie_data.get("number_of_seasons"),
                     movie_data.get("number_of_episodes"),
                     json.dumps(movie_data.get("seasons", [])),
+                    movie_data.get("title_zh"),
+                    movie_data.get("title_en"),
+                    movie_data.get("original_title"),
+                    json.dumps((movie_data.get("backdrops") or [])[:10]),
                 ),
             )
             movie_id: int = cur.fetchone()[0]
@@ -141,6 +213,7 @@ def _upsert_movie_sync(movie_data: dict[str, Any]) -> int:
             pass
         raise
 
+    library_cache.invalidate()
     return movie_id
 
 
@@ -224,6 +297,7 @@ async def _extract_and_save_movie_palette(movie_id: int, backdrop_url: str):
                     except Exception:
                         pass
             await asyncio.to_thread(_update_palette)
+            library_cache.invalidate()
 
     except Exception as exc:
         logger.error("_extract_and_save_movie_palette failed: %s", exc)
@@ -234,118 +308,52 @@ async def _extract_and_save_movie_palette(movie_id: int, backdrop_url: str):
 # ---------------------------------------------------------------------------
 
 
-import logging
-logger = logging.getLogger(__name__)
+def _movies_by_id(cur, movie_ids: list[int]) -> dict:
+    cur.execute(
+        "SELECT id, title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette, "
+        "media_type, is_anime, number_of_seasons, number_of_episodes, seasons FROM movies WHERE id = ANY(%s)",
+        (movie_ids,),
+    )
+    return {row[0]: row for row in cur.fetchall()}
 
-async def fetch_movies_batch(movie_ids: list[int]) -> dict:
-    import asyncio
-    if not movie_ids:
-        return {}
-    def _fetch():
-        from database import get_db
-        db_gen = get_db()
-        conn = next(db_gen)
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id, title, poster_path, backdrop_path, runtime, release_date, overview, tmdb_id, color_palette, "
-                    "media_type, is_anime, number_of_seasons, number_of_episodes, seasons FROM movies WHERE id = ANY(%s)",
-                    (movie_ids,)
-                )
-                movie_rows = cur.fetchall()
-                return {m[0]: m for m in movie_rows}
-        except Exception as e:
-            logger.error(f"fetch_movies_batch failed: {e}")
-            return {}
-        finally:
-            try: next(db_gen, None)
-            except Exception: pass
-    return await asyncio.to_thread(_fetch)
 
-async def fetch_genres_batch(movie_ids: list[int]) -> dict:
-    import asyncio
-    if not movie_ids:
-        return {}
-    def _fetch():
-        from database import get_db
-        db_gen = get_db()
-        conn = next(db_gen)
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT mg.movie_id, g.tmdb_genre_id, g.name "
-                    "FROM genres g "
-                    "JOIN movie_genres mg ON mg.genre_id = g.id "
-                    "WHERE mg.movie_id = ANY(%s)",
-                    (movie_ids,)
-                )
-                genre_rows = cur.fetchall()
-                genre_map = {mid: [] for mid in movie_ids}
-                for r in genre_rows:
-                    genre_map[r[0]].append({"id": r[1], "name": r[2]})
-                return genre_map
-        except Exception as e:
-            logger.error(f"fetch_genres_batch failed: {e}")
-            return {}
-        finally:
-            try: next(db_gen, None)
-            except Exception: pass
-    return await asyncio.to_thread(_fetch)
+def _genres_by_movie(cur, movie_ids: list[int]) -> dict:
+    cur.execute(
+        "SELECT mg.movie_id, g.tmdb_genre_id, g.name "
+        "FROM genres g "
+        "JOIN movie_genres mg ON mg.genre_id = g.id "
+        "WHERE mg.movie_id = ANY(%s)",
+        (movie_ids,),
+    )
+    genre_map = {movie_id: [] for movie_id in movie_ids}
+    for row in cur.fetchall():
+        genre_map[row[0]].append({"id": row[1], "name": row[2]})
+    return genre_map
 
-async def fetch_watch_dates_batch(review_ids: list[int]) -> dict:
-    import asyncio
-    if not review_ids:
-        return {}
-    def _fetch():
-        from database import get_db
-        db_gen = get_db()
-        conn = next(db_gen)
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT review_id, id, watched_date FROM watch_history WHERE review_id = ANY(%s) ORDER BY watched_date",
-                    (review_ids,)
-                )
-                watch_rows = cur.fetchall()
-                watch_map = {rid: [] for rid in review_ids}
-                for r in watch_rows:
-                    watch_map[r[0]].append(str(r[2]))
-                return watch_map
-        except Exception as e:
-            logger.error(f"fetch_watch_dates_batch failed: {e}")
-            return {}
-        finally:
-            try: next(db_gen, None)
-            except Exception: pass
-    return await asyncio.to_thread(_fetch)
 
-async def fetch_episode_scores_batch(review_ids: list[int]) -> dict:
-    import asyncio
-    if not review_ids:
-        return {}
-    def _fetch():
-        from database import get_db
-        db_gen = get_db()
-        conn = next(db_gen)
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT review_id, season_number, episode_number, score, note FROM episode_scores "
-                    "WHERE review_id = ANY(%s) ORDER BY season_number, episode_number",
-                    (review_ids,)
-                )
-                rows = cur.fetchall()
-                m = {rid: [] for rid in review_ids}
-                for r in rows:
-                    m[r[0]].append({"season_number": r[1], "episode_number": r[2], "score": r[3], "note": r[4]})
-                return m
-        except Exception as e:
-            logger.error(f"fetch_episode_scores_batch failed: {e}")
-            return {}
-        finally:
-            try: next(db_gen, None)
-            except Exception: pass
-    return await asyncio.to_thread(_fetch)
+def _watch_dates_by_review(cur, review_ids: list[int]) -> dict:
+    cur.execute(
+        "SELECT review_id, id, watched_date FROM watch_history WHERE review_id = ANY(%s) ORDER BY watched_date",
+        (review_ids,),
+    )
+    watch_map = {review_id: [] for review_id in review_ids}
+    for row in cur.fetchall():
+        watch_map[row[0]].append(str(row[2]))
+    return watch_map
+
+
+def _episode_scores_by_review(cur, review_ids: list[int]) -> dict:
+    cur.execute(
+        "SELECT review_id, season_number, episode_number, score, note FROM episode_scores "
+        "WHERE review_id = ANY(%s) ORDER BY season_number, episode_number",
+        (review_ids,),
+    )
+    episode_map = {review_id: [] for review_id in review_ids}
+    for row in cur.fetchall():
+        episode_map[row[0]].append(
+            {"season_number": row[1], "episode_number": row[2], "score": row[3], "note": row[4]}
+        )
+    return episode_map
 
 
 def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_map: dict, episode_map: dict | None = None) -> list[dict]:
@@ -382,13 +390,10 @@ def assemble_reviews(rows: list[tuple], movie_map: dict, genre_map: dict, watch_
             "seasons": movie_row[13] if movie_row and len(movie_row) > 13 and movie_row[13] else [],
         }
         
-        if movie.get("media_type") == "tv":
-            # Series/anime: single manual overall score, no 6-dim breakdown.
-            entertainment, cinematic, total = None, None, overall_score
-        else:
-            entertainment, cinematic, total = _compute_scores(
-                emotion, pacing, acting, cinematography, soundtrack, story
-            )
+        entertainment, cinematic, total = resolve_scores(
+            movie.get("media_type"),
+            emotion, pacing, acting, cinematography, soundtrack, story, overall_score,
+        )
 
         results.append({
             "id": review_id,
@@ -486,12 +491,10 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         seasons=_mcol(12, []) or [],
     ).model_dump()
 
-    if movie.get("media_type") == "tv":
-        entertainment, cinematic, total = None, None, overall_score
-    else:
-        entertainment, cinematic, total = _compute_scores(
-            emotion, pacing, acting, cinematography, soundtrack, story
-        )
+    entertainment, cinematic, total = resolve_scores(
+        movie.get("media_type"),
+        emotion, pacing, acting, cinematography, soundtrack, story, overall_score,
+    )
 
     watch_dates = [str(w[1]) for w in watch_rows]
 
@@ -529,6 +532,49 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
     ).model_dump()
 
 
+def _extend_review_response(result: dict, conn: Any) -> dict:
+    """Add the keys the redesigned client reads to a single-review response.
+
+    Kept out of _build_review_response() so list-style endpoints that reuse it
+    do not pay for the extra query.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT r.color_override, r.preview, r.is_featured, r.season_reviews,
+                   m.title_zh, m.title_en, m.original_title, m.backdrops, m.poster_colors,
+                   (SELECT COUNT(*) FROM reviews o
+                     WHERE o.is_deleted = FALSE
+                       AND (o.created_at, o.id) <= (r.created_at, r.id))
+            FROM reviews r JOIN movies m ON m.id = r.movie_id
+            WHERE r.id = %s
+            """,
+            (result["id"],),
+        )
+        row = cur.fetchone()
+    if not row:
+        return result
+    (
+        color_override, preview, is_featured, season_reviews,
+        title_zh, title_en, original_title, backdrops, stored_colors, catalog_number,
+    ) = row
+    result["movie"].update(
+        title_zh=title_zh,
+        title_en=title_en,
+        original_title=original_title,
+        backdrops=list(backdrops)[:10] if isinstance(backdrops, list) else [],
+    )
+    result.update(
+        colors=poster_colors.colors_for(stored_colors, color_override),
+        color_override=poster_colors.normalize_hex(color_override),
+        preview=preview or None,
+        has_review=has_review_text(result.get("review_text"), season_reviews),
+        is_featured=bool(is_featured),
+        catalog_number=int(catalog_number),
+    )
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -561,12 +607,10 @@ def _assemble_summaries(rows: list[tuple]) -> list[dict]:
             release_date, media_type, is_anime, color_palette,
             watch_count, last_watched,
         ) = row
-        if media_type == "tv":
-            total_score = overall_score
-        else:
-            _, _, total_score = _compute_scores(
-                emotion, pacing, acting, cinematography, soundtrack, story
-            )
+        _, _, total_score = resolve_scores(
+            media_type,
+            emotion, pacing, acting, cinematography, soundtrack, story, overall_score,
+        )
         summaries.append(
             {
                 "id": review_id,
@@ -607,7 +651,8 @@ async def list_reviews(
 ):
     """Paginated, sorted, genre/media-filtered list of reviews (excludes soft-deleted)."""
 
-    def _query() -> tuple[list[dict], int]:
+    def _query() -> tuple[list[tuple], int, tuple | None]:
+        related = None
         db_gen = get_db()
         conn = next(db_gen)
         try:
@@ -645,17 +690,7 @@ async def list_reviews(
                 sort_sql = {
                     "watched": "wh.last_watched DESC NULLS LAST, r.created_at DESC",
                     "newest": "r.created_at DESC",
-                    "rating": (
-                        "COALESCE(r.overall_score, "
-                        "(SELECT AVG(es.score) FROM episode_scores es WHERE es.review_id = r.id), "
-                        "CASE WHEN r.emotion IS NOT NULL AND r.pacing IS NOT NULL "
-                        "AND r.acting IS NOT NULL AND r.cinematography IS NOT NULL "
-                        "AND r.soundtrack IS NOT NULL THEN "
-                        "((r.emotion + r.pacing) / 2.0 + 2.0 * "
-                        "((r.acting + r.cinematography + r.soundtrack + COALESCE(r.story, 0)) "
-                        "/ (CASE WHEN r.story IS NULL THEN 3.0 ELSE 4.0 END))) / 3.0 "
-                        "ELSE 0 END) DESC"
-                    ),
+                    "rating": RATING_ORDER_SQL,
                     "title": "m.title ASC",
                 }
                 order = sort_sql.get(sort, "r.created_at DESC")
@@ -669,6 +704,18 @@ async def list_reviews(
                 cur.execute(select_query, params)
                 rows = cur.fetchall()
 
+                if rows and view != "summary":
+                    # Same connection for the related rows: one pool checkout
+                    # per request instead of five.
+                    review_ids = [r[0] for r in rows]
+                    movie_ids = list(set([r[1] for r in rows]))
+                    related = (
+                        _movies_by_id(cur, movie_ids),
+                        _genres_by_movie(cur, movie_ids),
+                        _watch_dates_by_review(cur, review_ids),
+                        _episode_scores_by_review(cur, review_ids),
+                    )
+
             next(db_gen, None)
         except StopIteration:
             pass
@@ -679,9 +726,9 @@ async def list_reviews(
                 pass
             raise
 
-        return rows, total
+        return rows, total, related
 
-    rows, total = await asyncio.to_thread(_query)
+    rows, total, related = await asyncio.to_thread(_query)
     
     if not rows:
         result = {"reviews": [], "total": total, "offset": offset, "limit": limit}
@@ -698,25 +745,7 @@ async def list_reviews(
             "view": "summary",
         }
         
-    review_ids = [r[0] for r in rows]
-    movie_ids = list(set([r[1] for r in rows]))
-    
-    import time
-    t0 = time.perf_counter()
-    movie_map, genre_map, watch_map, episode_map = await asyncio.gather(
-        fetch_movies_batch(movie_ids),
-        fetch_genres_batch(movie_ids),
-        fetch_watch_dates_batch(review_ids),
-        fetch_episode_scores_batch(review_ids),
-    )
-    t1 = time.perf_counter()
-
-    import os
-    if os.getenv("ENV") == "development":
-        logger.info(f"[PERF] Parallel queries (movies+genres+dates+episodes) took {t1-t0:.3f}s")
-        print(f"[PERF] Parallel queries (movies+genres+dates+episodes) took {t1-t0:.3f}s")
-
-    results = assemble_reviews(rows, movie_map, genre_map, watch_map, episode_map)
+    results = assemble_reviews(rows, *related)
     return {"reviews": results, "total": total, "offset": offset, "limit": limit}
 
 
@@ -992,7 +1021,9 @@ async def toggle_featured(review_id: int, _admin: str = Depends(verify_admin)):
             raise
         return {"is_featured": new_state}
 
-    return await asyncio.to_thread(_toggle)
+    result = await asyncio.to_thread(_toggle)
+    library_cache.invalidate()
+    return result
 
 
 @router.get("/{review_id}")
@@ -1012,7 +1043,7 @@ async def get_review(review_id: int):
                 row = cur.fetchone()
                 if not row:
                     raise HTTPException(status_code=404, detail="Review not found")
-                result = _build_review_response(row, conn)
+                result = _extend_review_response(_build_review_response(row, conn), conn)
             next(db_gen, None)
         except HTTPException:
             raise
@@ -1041,6 +1072,10 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
     # 2. Upsert movie + genres
     movie_id = await asyncio.to_thread(_upsert_movie_sync, movie_data)
 
+    stored_colors = await asyncio.to_thread(ensure_poster_colors, movie_id)
+    if body.color_override and not poster_colors.is_allowed_override(body.color_override, stored_colors):
+        raise HTTPException(status_code=422, detail="color_override must be one of the film's swatches")
+
     # Trigger background task for palette (using poster as main visual)
     backdrop_url = movie_data.get("poster_path")
     if backdrop_url and not backdrop_url.startswith('http'):
@@ -1064,8 +1099,9 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                         spotify_track_id, spotify_track_name, spotify_artist_name,
                         emotion, pacing, acting, cinematography, soundtrack, story,
                         cast_info, ai_recommendation, custom_backdrop_url, ai_related_movies,
-                        directors_info, writers_info, overall_score, season_reviews
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        directors_info, writers_info, overall_score, season_reviews,
+                        color_override, preview
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -1089,6 +1125,8 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                         json.dumps(body.writers_info) if body.writers_info else json.dumps(movie_data.get("writers", [])),
                         body.overall_score,
                         json.dumps([s.model_dump() for s in body.season_reviews]) if body.season_reviews else '[]',
+                        body.color_override,
+                        Json(body.preview.model_dump()) if body.preview else None,
                     ),
                 )
                 review_id: int = cur.fetchone()[0]
@@ -1107,7 +1145,7 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
                     (review_id,),
                 )
                 row = cur.fetchone()
-                result = _build_review_response(row, conn)
+                result = _extend_review_response(_build_review_response(row, conn), conn)
 
             next(db_gen, None)
         except StopIteration:
@@ -1120,7 +1158,9 @@ async def create_review(body: ReviewCreate, background_tasks: BackgroundTasks, _
             raise
         return result
 
-    return await asyncio.to_thread(_insert)
+    result = await asyncio.to_thread(_insert)
+    library_cache.invalidate()
+    return result
 
 
 @router.put("/{review_id}")
@@ -1203,10 +1243,35 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                 if body.review_text is not None:
                     fields.extend(["tldr_summary = NULL", "tldr_generated_at = NULL"])
 
-                # overall_score is always written (incl. NULL) so a series can
-                # switch back to the auto season-average total on edit.
-                fields.append("overall_score = %s")
-                values.append(body.overall_score)
+                # These three tell "omitted" (keep the stored value) from an
+                # explicit null (clear it). The original editor always sends
+                # overall_score, so a series can still switch back to the
+                # auto season-average total on edit.
+                provided = body.model_fields_set
+                if "overall_score" in provided:
+                    fields.append("overall_score = %s")
+                    values.append(body.overall_score)
+                if "color_override" in provided:
+                    if body.color_override is not None:
+                        cur.execute(
+                            "SELECT m.poster_colors, r.color_override FROM reviews r "
+                            "JOIN movies m ON m.id = r.movie_id "
+                            "WHERE r.id = %s AND r.is_deleted = FALSE",
+                            (review_id,),
+                        )
+                        current = cur.fetchone()
+                        if current and not poster_colors.is_allowed_override(
+                            body.color_override, current[0], current[1]
+                        ):
+                            raise HTTPException(
+                                status_code=422,
+                                detail="color_override must be one of the film's swatches",
+                            )
+                    fields.append("color_override = %s")
+                    values.append(body.color_override)
+                if "preview" in provided:
+                    fields.append("preview = %s")
+                    values.append(Json(body.preview.model_dump()) if body.preview else None)
 
                 fields.append("updated_at = NOW()")
                 values.append(review_id)
@@ -1230,12 +1295,15 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                 if body.episode_scores is not None:
                     _save_episode_scores(cur, review_id, body.episode_scores)
 
+                # The saved review supersedes any autosaved draft of it.
+                cur.execute("DELETE FROM review_drafts WHERE key = %s", (f"review:{review_id}",))
+
                 cur.execute(
                     f"SELECT {REVIEW_COLUMNS} FROM reviews r WHERE r.id = %s",
                     (review_id,),
                 )
                 row = cur.fetchone()
-                result = _build_review_response(row, conn)
+                result = _extend_review_response(_build_review_response(row, conn), conn)
 
             next(db_gen, None)
         except HTTPException:
@@ -1250,7 +1318,9 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
             raise
         return result
 
-    return await asyncio.to_thread(_update)
+    result = await asyncio.to_thread(_update)
+    library_cache.invalidate()
+    return result
 
 
 @router.delete("/{review_id}")
@@ -1283,7 +1353,9 @@ async def delete_review(review_id: int, _admin: str = Depends(verify_admin)):
             raise
         return {"success": True, "id": review_id}
 
-    return await asyncio.to_thread(_delete)
+    result = await asyncio.to_thread(_delete)
+    library_cache.invalidate()
+    return result
 
 
 @router.post("/{review_id}/restore")
@@ -1316,7 +1388,9 @@ async def restore_review(review_id: int, _admin: str = Depends(verify_admin)):
             raise
         return {"success": True, "id": review_id}
 
-    return await asyncio.to_thread(_restore)
+    result = await asyncio.to_thread(_restore)
+    library_cache.invalidate()
+    return result
 
 
 @router.post("/{review_id}/watch")
@@ -1355,7 +1429,9 @@ async def add_watch_date(review_id: int, body: WatchDateAdd, _admin: str = Depen
             raise
         return {"id": watch_row[0], "watched_date": str(watch_row[1])}
 
-    return await asyncio.to_thread(_add)
+    result = await asyncio.to_thread(_add)
+    library_cache.invalidate()
+    return result
 
 
 @router.delete("/{review_id}/watch/{watch_id}")
@@ -1387,4 +1463,6 @@ async def remove_watch_date(review_id: int, watch_id: int, _admin: str = Depends
             raise
         return {"success": True}
 
-    return await asyncio.to_thread(_remove)
+    result = await asyncio.to_thread(_remove)
+    library_cache.invalidate()
+    return result

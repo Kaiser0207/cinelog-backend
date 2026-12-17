@@ -1,0 +1,566 @@
+{
+ "pairs": {
+  "3": [
+   "rgb(135, 115, 37)",
+   "rgb(201, 192, 157)"
+  ],
+  "4": [
+   "rgb(152, 104, 77)",
+   "rgb(155, 148, 146)"
+  ],
+  "5": [
+   "rgb(176, 167, 141)",
+   "rgb(140, 142, 127)"
+  ],
+  "6": [
+   "rgb(154, 84, 46)",
+   "rgb(197, 193, 175)"
+  ],
+  "7": [
+   "rgb(56, 34, 30)",
+   "rgb(133, 119, 114)"
+  ],
+  "8": [
+   "rgb(157, 115, 105)",
+   "rgb(177, 170, 166)"
+  ],
+  "9": [
+   "rgb(117, 18, 31)",
+   "rgb(112, 104, 102)"
+  ],
+  "10": [
+   "rgb(178, 49, 48)",
+   "rgb(150, 148, 147)"
+  ],
+  "11": [
+   "rgb(62, 43, 30)",
+   "rgb(168, 160, 154)"
+  ],
+  "12": [
+   "rgb(106, 73, 52)",
+   "rgb(18, 33, 40)"
+  ],
+  "13": [
+   "rgb(50, 76, 133)",
+   "rgb(180, 85, 107)"
+  ],
+  "14": [
+   "rgb(32, 65, 74)",
+   "rgb(129, 94, 73)"
+  ],
+  "15": [
+   "rgb(231, 178, 13)",
+   "rgb(143, 145, 127)"
+  ],
+  "16": [
+   "rgb(39, 41, 20)",
+   "rgb(73, 48, 36)"
+  ],
+  "17": [
+   "rgb(97, 51, 38)",
+   "rgb(123, 112, 109)"
+  ],
+  "18": [
+   "rgb(217, 218, 217)",
+   "rgb(73, 113, 140)"
+  ],
+  "19": [
+   "rgb(25, 42, 49)",
+   "rgb(154, 151, 140)"
+  ],
+  "20": [
+   "rgb(145, 120, 55)",
+   "rgb(119, 117, 128)"
+  ],
+  "21": [
+   "rgb(13, 26, 45)",
+   "rgb(79, 18, 40)"
+  ],
+  "23": [
+   "rgb(136, 92, 63)",
+   "rgb(224, 219, 219)"
+  ],
+  "24": [
+   "rgb(175, 189, 183)",
+   "rgb(80, 105, 108)"
+  ],
+  "25": [
+   "rgb(70, 51, 39)",
+   "rgb(50, 47, 46)"
+  ],
+  "26": [
+   "rgb(143, 96, 76)",
+   "rgb(29, 156, 217)"
+  ],
+  "27": [
+   "rgb(42, 111, 132)",
+   "rgb(123, 94, 72)"
+  ],
+  "28": [
+   "rgb(51, 74, 138)",
+   "rgb(118, 71, 141)"
+  ],
+  "29": [
+   "rgb(146, 188, 213)",
+   "rgb(206, 212, 218)"
+  ],
+  "30": [
+   "rgb(41, 114, 104)",
+   "rgb(147, 36, 28)"
+  ],
+  "31": [
+   "rgb(135, 62, 40)",
+   "rgb(41, 77, 125)"
+  ],
+  "32": [
+   "rgb(244, 202, 72)",
+   "rgb(178, 39, 48)"
+  ],
+  "33": [
+   "rgb(103, 44, 21)",
+   "rgb(187, 160, 150)"
+  ],
+  "34": [
+   "rgb(60, 109, 140)",
+   "rgb(52, 46, 34)"
+  ],
+  "35": [
+   "rgb(188, 142, 124)",
+   "rgb(151, 157, 150)"
+  ],
+  "36": [
+   "rgb(58, 82, 118)",
+   "rgb(77, 92, 68)"
+  ],
+  "37": [
+   "rgb(142, 84, 66)",
+   "rgb(231, 223, 205)"
+  ],
+  "38": [
+   "rgb(43, 114, 159)",
+   "rgb(176, 192, 202)"
+  ],
+  "39": [
+   "rgb(73, 78, 36)",
+   "rgb(127, 126, 120)"
+  ],
+  "40": [
+   "rgb(49, 32, 28)",
+   "rgb(90, 84, 82)"
+  ],
+  "41": [
+   "rgb(100, 88, 61)",
+   "rgb(206, 201, 192)"
+  ],
+  "42": [
+   "rgb(225, 75, 51)",
+   "rgb(42, 44, 23)"
+  ],
+  "43": [
+   "rgb(89, 30, 32)",
+   "rgb(46, 55, 60)"
+  ]
+ },
+ "films": [
+  {
+   "id": 43,
+   "tmdb_poster": "/lVXZnG5oCJNsQlThZUgUg7EJPHU.jpg",
+   "c": "hsl(358 72% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(358 72% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 42,
+   "tmdb_poster": "/ekj77L05ff5J64objwGrVnSipXB.jpg",
+   "c": "hsl(8 90% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(66 60% 16%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(66 60% 16%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 41,
+   "tmdb_poster": "/fYvFr8hmabWNNMa7PXZSGMfA9gY.jpg",
+   "c": "hsl(42 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(42 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 39,
+   "tmdb_poster": "/yJxLZruKq4iodYteRk1WaKKoXV1.jpg",
+   "c": "hsl(67 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(67 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 40,
+   "tmdb_poster": "/3gKTC3PT2qN6tCE7d3epsXUT9p8.jpg",
+   "c": "hsl(11 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(11 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 38,
+   "tmdb_poster": "/AuScmbIwpqa12bwhorWEdo9LZX.jpg",
+   "c": "hsl(203 83% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(203 83% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 37,
+   "tmdb_poster": "/2zO573CUiqm4QDuIPycE1d1GUYc.jpg",
+   "c": "hsl(14 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(14 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 36,
+   "tmdb_poster": "/vfGgLfBmsLV2VEB8vFnc1ws1ifN.jpg",
+   "c": "hsl(216 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(98 60% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(98 60% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 35,
+   "tmdb_poster": "/epHCB5QLM0TiTRLYYfoJUNkJ7kI.jpg",
+   "c": "hsl(17 68% 61%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(17 68% 61%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 34,
+   "tmdb_poster": "/pQ7YpJJqa2Qxrjh0LCdiQxBdQ3P.jpg",
+   "c": "hsl(203 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(40 60% 17%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(40 60% 17%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 8,
+   "tmdb_poster": "/sR7txFuAGehkb6sRtylwAneHpR1.jpg",
+   "c": "hsl(12 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(12 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 33,
+   "tmdb_poster": "/ifwgHdNobcGGSnL3neGH4n5Y4WB.jpg",
+   "c": "hsl(17 90% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(17 90% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 32,
+   "tmdb_poster": "/ul0dWExN1UXn5ktN7x4KKp5ISNr.jpg",
+   "c": "hsl(45 90% 62%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(356 95% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(356 95% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 23,
+   "tmdb_poster": "/laofto3MvGJdjotMCmyuez52v3m.jpg",
+   "c": "hsl(24 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(24 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 31,
+   "tmdb_poster": "/rJbcrmogANaj9CEMDUjauUdnq9f.jpg",
+   "c": "hsl(214 73% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(14 81% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(14 81% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 30,
+   "tmdb_poster": "/wFpjismmcLQVkciNA0ZK1PRQt8c.jpg",
+   "c": "hsl(4 90% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(172 71% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(172 71% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 29,
+   "tmdb_poster": "/n8wZEQen5hDNRGzm4fY4sxWe5xe.jpg",
+   "c": "hsl(202 68% 63%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(202 68% 63%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 26,
+   "tmdb_poster": "/1vhjC7Ra5C6BPeZskeMz0WUmrnr.jpg",
+   "c": "hsl(199 90% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(18 60% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(18 60% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 25,
+   "tmdb_poster": "/93xtN8BmdVNkLfHnVD2xhmypnl7.jpg",
+   "c": "hsl(23 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(23 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 24,
+   "tmdb_poster": "/2ce0xoPEjsKvc1HVPxftF29Rl73.jpg",
+   "c": "hsl(186 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(186 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 3,
+   "tmdb_poster": "/pV2RJV27vTK4jqUXiX2wutxy5ab.jpg",
+   "c": "hsl(48 83% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(48 83% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 5,
+   "tmdb_poster": "/og4GLTSy8Cu5upQQTzGIlcNwCye.jpg",
+   "c": "hsl(45 68% 62%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(45 68% 62%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 6,
+   "tmdb_poster": "/1ROEjeeLfFtUvBuF3a28Iffe0ht.jpg",
+   "c": "hsl(21 78% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(21 78% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 16,
+   "tmdb_poster": "/jAXSbtE7YZAxhtEgIpciU7q2Dsl.jpg",
+   "c": "hsl(66 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(19 60% 21%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(19 60% 21%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 7,
+   "tmdb_poster": "/73hXuDPAqARIjQp28j0uXTFhVtx.jpg",
+   "c": "hsl(9 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(9 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 10,
+   "tmdb_poster": "/pep61TOT2GJjT0ck2JbtMwIZNyJ.jpg",
+   "c": "hsl(0 83% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(0 83% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 9,
+   "tmdb_poster": "/6gP73WHfP7lE6QH8BOd126uVUoP.jpg",
+   "c": "hsl(352 90% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(352 90% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 12,
+   "tmdb_poster": "/awi66WKLWYB5J0c1OsbOHAu7aNr.jpg",
+   "c": "hsl(23 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(199 60% 16%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(199 60% 16%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 11,
+   "tmdb_poster": "/ifAfTlxNblB1Hpye7PuOrv3NUWo.jpg",
+   "c": "hsl(24 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(24 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 13,
+   "tmdb_poster": "/wPGvhJi2cka3yBtYlfIpVbwxorN.jpg",
+   "c": "hsl(346 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(221 68% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(221 68% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 14,
+   "tmdb_poster": "/jrubxFgThfkIU3lRjYFLGobYa8z.jpg",
+   "c": "hsl(193 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(23 60% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(23 60% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 15,
+   "tmdb_poster": "/k27kmEQvkMHvx9R4hIPXg2opOOi.jpg",
+   "c": "hsl(45 90% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(45 90% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 17,
+   "tmdb_poster": "/wCqdYTvQSNITnTUrJ5xwzSMrAB1.jpg",
+   "c": "hsl(13 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(13 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 18,
+   "tmdb_poster": "/qKGxhmQb1IAdTF03mJTMuaLCLBo.jpg",
+   "c": "hsl(204 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(204 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 20,
+   "tmdb_poster": "/5leleTN3ncOeuBrmRDGEInLHz7y.jpg",
+   "c": "hsl(43 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(43 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 19,
+   "tmdb_poster": "/yyEZlck7lc0L00tpgwAKsTjTidH.jpg",
+   "c": "hsl(198 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(198 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 21,
+   "tmdb_poster": "/6gPW0QD0JncCqVJLLKJn3s8cDNC.jpg",
+   "c": "hsl(338 90% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(216 83% 16%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(216 83% 16%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 27,
+   "tmdb_poster": "/gFbYg7lPwZv4XDVERfAkCWG0XKY.jpg",
+   "c": "hsl(194 75% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(26 60% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(26 60% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 28,
+   "tmdb_poster": "/yvYg8hlAC6IDJxdo9iOWZHvhQ0f.jpg",
+   "c": "hsl(224 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "hsl(280 60% 28%)",
+   "cat": "#f6f5f1",
+   "cf": "hsl(280 60% 28%)",
+   "cft": "#f6f5f1"
+  },
+  {
+   "id": 4,
+   "tmdb_poster": "/bijvnmzDqjka5lAexCPDMPstG6W.jpg",
+   "c": "hsl(22 68% 55%)",
+   "ct": "#0d0d0d",
+   "ca": "#0d0d0d",
+   "cat": "#f6f5f1",
+   "cf": "color-mix(in srgb, hsl(22 68% 55%) 58%, #000)",
+   "cft": "#f6f5f1"
+  }
+ ]
+}

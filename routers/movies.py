@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Depends, Request
 
 from database import get_db
+from services import library_cache
 from services import tmdb as tmdb_service
 from routers.auth import verify_admin
 from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
@@ -175,7 +176,8 @@ async def migrate_zh(_admin: str = Depends(verify_admin)):
             await asyncio.sleep(0.2)
         except Exception:
             pass
-            
+
+    library_cache.invalidate()
     return {"status": "ok", "migrated": count, "total": len(tmdb_ids)}
 
 
@@ -227,4 +229,5 @@ async def migrate_crew(_admin: str = Depends(verify_admin)):
         except Exception:
             pass
 
+    library_cache.invalidate()
     return {"status": "ok", "migrated": count, "total": len(reviews)}
