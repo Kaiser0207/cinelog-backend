@@ -331,6 +331,38 @@ def _genres_by_movie(cur, movie_ids: list[int]) -> dict:
     return genre_map
 
 
+def _replace_watch_dates(cur, review_id: int, dates: list) -> None:
+    """Make the review's watch dates equal ``dates``, keeping episode records.
+
+    The editor only knows dates. Rows that say which episodes were watched are
+    kept as long as their date is still in the list, and each kept day uses up
+    one occurrence of that date; everything else is rewritten as plain dates.
+    """
+    remaining = [str(day) for day in dates]
+    cur.execute(
+        "SELECT id, watched_date FROM watch_history "
+        "WHERE review_id = %s AND season_number IS NOT NULL ORDER BY watched_date, id",
+        (review_id,),
+    )
+    kept_ids, kept_days = [], set()
+    for row_id, watched in cur.fetchall():
+        day = str(watched)
+        if day in remaining or day in kept_days:
+            kept_ids.append(row_id)
+            if day not in kept_days:
+                kept_days.add(day)
+                remaining.remove(day)
+    cur.execute(
+        "DELETE FROM watch_history WHERE review_id = %s AND NOT (id = ANY(%s))",
+        (review_id, kept_ids),
+    )
+    for day in remaining:
+        cur.execute(
+            "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s)",
+            (review_id, day),
+        )
+
+
 def _watch_dates_by_review(cur, review_ids: list[int]) -> dict:
     cur.execute(
         "SELECT review_id, id, watched_date FROM watch_history WHERE review_id = ANY(%s) ORDER BY watched_date",
@@ -462,7 +494,8 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
 
         # Watch history
         cur.execute(
-            "SELECT id, watched_date FROM watch_history WHERE review_id = %s ORDER BY watched_date",
+            "SELECT id, watched_date, season_number, episode_from, episode_to "
+            "FROM watch_history WHERE review_id = %s ORDER BY watched_date, id",
             (review_id,),
         )
         watch_rows = cur.fetchall()
@@ -517,6 +550,13 @@ def _build_review_response(row: tuple, conn: Any) -> dict:
         total_score=total,
         watch_dates=watch_dates,
         watch_count=len(watch_dates),
+        watch_entries=[
+            {
+                "id": row[0], "watched_date": str(row[1]),
+                "season": row[2], "episode_from": row[3], "episode_to": row[4],
+            }
+            for row in watch_rows
+        ],
         is_deleted=is_deleted,
         created_at=created_at,
         updated_at=updated_at,
@@ -1285,12 +1325,7 @@ async def update_review(review_id: int, body: ReviewUpdate, _admin: str = Depend
                     raise HTTPException(status_code=404, detail="Review not found")
 
                 if body.watch_dates is not None:
-                    cur.execute("DELETE FROM watch_history WHERE review_id = %s", (review_id,))
-                    for wd in body.watch_dates:
-                        cur.execute(
-                            "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s)",
-                            (review_id, wd),
-                        )
+                    _replace_watch_dates(cur, review_id, body.watch_dates)
 
                 if body.episode_scores is not None:
                     _save_episode_scores(cur, review_id, body.episode_scores)

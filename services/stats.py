@@ -63,8 +63,17 @@ def _buckets(items: list[dict]) -> list[tuple[str, list[dict]]]:
     return [(label, [item for item in scored if test(item["total_score"])]) for label, test in BUCKETS]
 
 
+def _is_series(item: dict) -> bool:
+    return item.get("media_type") == "tv"
+
+
+def _series_count(items: list[dict]) -> int:
+    return sum(1 for item in items if _is_series(item))
+
+
 def _rewatched(items: list[dict], watches: list[tuple[str, dict]]) -> list[dict]:
-    counts = Counter(item["id"] for _, item in watches)
+    # A series spread over several days was watched once, not rewatched.
+    counts = Counter(item["id"] for _, item in watches if not _is_series(item))
     again = [{"id": item["id"], "count": counts[item["id"]]} for item in items if counts[item["id"]] > 1]
     return sorted(again, key=lambda entry: -entry["count"])[:4]
 
@@ -85,8 +94,14 @@ def year_summaries(items: list[dict]) -> list[dict]:
     summaries = []
     for year in years:
         in_year = _in_year(watches, year)
+        titles = {item["id"]: item for _, item in in_year}
         summaries.append(
-            {"year": year, "watches": len(in_year), "films": len({item["id"] for _, item in in_year})}
+            {
+                "year": year,
+                "watches": len(in_year),
+                "films": len(titles),
+                "series": _series_count(list(titles.values())),
+            }
         )
     return summaries
 
@@ -123,6 +138,7 @@ def build_stats(items: list[dict], year: str, today: date) -> dict:
         "default_year": default_year,
         "years": years,
         "films": len(films),
+        "series": _series_count(films),
         "watches": len(watches),
         "average": _average(films),
         "distribution": [
@@ -163,6 +179,8 @@ def build_wrap(items: list[dict], year: str, today: date) -> dict | None:
         {
             "type": "total",
             "watches": count,
+            "films": len(films),
+            "series": _series_count(films),
             "per_month": _round1(count / months_elapsed) if count >= 3 else None,
             "prev_year": previous if compare else None,
             "diff": count - previous_count if compare else None,

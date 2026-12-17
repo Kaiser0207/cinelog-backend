@@ -41,12 +41,14 @@ SELECT r.id, r.created_at, r.review_text, r.season_reviews, r.is_featured,
        r.overall_score, r.cast_info, r.directors_info, r.color_override, r.preview,
        m.tmdb_id, m.media_type, m.is_anime, m.title, m.title_zh, m.title_en,
        m.original_title, m.poster_path, m.backdrop_path, m.release_date, m.runtime,
-       m.poster_colors,
+       m.poster_colors, m.seasons, m.number_of_episodes,
        ROW_NUMBER() OVER (ORDER BY r.created_at ASC, r.id ASC),
        ARRAY(SELECT g.name FROM movie_genres mg JOIN genres g ON g.id = mg.genre_id
               WHERE mg.movie_id = m.id ORDER BY mg.ctid),
-       ARRAY(SELECT wh.watched_date FROM watch_history wh
-              WHERE wh.review_id = r.id ORDER BY wh.watched_date, wh.id)
+       (SELECT COALESCE(json_agg(json_build_array(
+                   wh.watched_date, wh.season_number, wh.episode_from, wh.episode_to)
+                   ORDER BY wh.watched_date, wh.id), '[]'::json)
+          FROM watch_history wh WHERE wh.review_id = r.id)
 FROM reviews r
 JOIN movies m ON m.id = r.movie_id
 WHERE r.is_deleted = FALSE
@@ -72,11 +74,17 @@ def _library_item(row: tuple) -> dict:
         overall_score, cast_info, directors_info, color_override, preview,
         tmdb_id, media_type, is_anime, title, title_zh, title_en,
         original_title, poster_path, backdrop_path, release_date, runtime,
-        stored_colors, catalog_number, genres, watch_dates,
+        stored_colors, seasons, number_of_episodes, catalog_number, genres, watch_rows,
     ) = row
     dimension_scores = (emotion, pacing, acting, cinematography, soundtrack, story)
     _, _, total = resolve_scores(media_type, *dimension_scores, overall_score)
-    return {
+    is_series = media_type == "tv"
+    watch_dates = [day for day, _, _, _ in watch_rows]
+    if is_series:
+        # A series can have several rows on one day (two seasons, or two
+        # separate runs); the diary and the counts see that day once.
+        watch_dates = list(dict.fromkeys(watch_dates))
+    item = {
         "id": review_id,
         "catalog_number": int(catalog_number),
         "tmdb_id": tmdb_id,
@@ -102,10 +110,27 @@ def _library_item(row: tuple) -> dict:
         "has_review": has_review_text(review_text, season_reviews),
         "is_featured": bool(is_featured),
         "has_music": bool(isinstance(preview, dict) and preview.get("url")),
-        "watch_dates": [day.isoformat() for day in watch_dates],
+        "watch_dates": watch_dates,
         "colors": poster_colors.colors_for(stored_colors, color_override),
         "created_at": created_at.astimezone(timezone.utc).isoformat() if created_at else None,
     }
+    if is_series:
+        item["episodes"] = [
+            {"date": day, "season": season, "from": first, "to": last}
+            for day, season, first, last in watch_rows
+            if season is not None
+        ]
+        item["seasons"] = [
+            {
+                "season_number": season.get("season_number"),
+                "name": season.get("name"),
+                "episode_count": season.get("episode_count") or 0,
+            }
+            for season in (seasons or [])
+            if isinstance(season, dict) and season.get("season_number") is not None
+        ]
+        item["number_of_episodes"] = number_of_episodes
+    return item
 
 
 def _load_items() -> list[dict]:
@@ -291,6 +316,51 @@ def _add_watch(review_id: int, watched_date: date) -> int:
         return cur.fetchone()[0]
 
 
+def _add_episodes(review_id: int, body: LogEntry) -> int:
+    """Record a run of episodes on a day; returns the number of days watched.
+
+    Runs of the same season that touch or overlap on the same day become one
+    row, so logging 5-7 and later 8-9 reads as 5-9. A row for that day with no
+    episodes yet (written by the full editor) is filled in rather than doubled.
+    """
+    first, last = body.episode_from, body.episode_to
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, season_number, episode_from, episode_to FROM watch_history "
+            "WHERE review_id = %s AND watched_date = %s ORDER BY id FOR UPDATE",
+            (review_id, body.watched_date),
+        )
+        rows = cur.fetchall()
+        merged = [
+            row for row in rows
+            if row[1] == body.season and row[2] <= last + 1 and row[3] >= first - 1
+        ]
+        blank = next((row for row in rows if row[1] is None), None)
+        if merged:
+            first = min(first, *(row[2] for row in merged))
+            last = max(last, *(row[3] for row in merged))
+            keep, *extra = merged
+            cur.execute(
+                "UPDATE watch_history SET episode_from = %s, episode_to = %s WHERE id = %s",
+                (first, last, keep[0]),
+            )
+            if extra:
+                cur.execute("DELETE FROM watch_history WHERE id = ANY(%s)", ([row[0] for row in extra],))
+        elif blank is not None:
+            cur.execute(
+                "UPDATE watch_history SET season_number = %s, episode_from = %s, episode_to = %s WHERE id = %s",
+                (body.season, first, last, blank[0]),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO watch_history (review_id, watched_date, season_number, episode_from, episode_to) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (review_id, body.watched_date, body.season, first, last),
+            )
+        cur.execute("SELECT COUNT(DISTINCT watched_date) FROM watch_history WHERE review_id = %s", (review_id,))
+        return cur.fetchone()[0]
+
+
 def _create_entry(movie_id: int, movie_data: dict, body: LogEntry) -> int:
     with db_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -311,31 +381,40 @@ def _create_entry(movie_id: int, movie_data: dict, body: LogEntry) -> int:
         )
         review_id = cur.fetchone()[0]
         cur.execute(
-            "INSERT INTO watch_history (review_id, watched_date) VALUES (%s, %s)",
-            (review_id, body.watched_date),
+            "INSERT INTO watch_history (review_id, watched_date, season_number, episode_from, episode_to) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (review_id, body.watched_date, body.season, body.episode_from, body.episode_to),
         )
     return review_id
 
 
 @router.post("/api/log")
 async def log_watch(body: LogEntry, _admin: str = Depends(verify_admin)):
-    """Admin-only: record that a film was watched on a day.
+    """Admin-only: record that a film, or some episodes of a series, was watched on a day.
 
-    A film already in the library just gains the watch date (once per day);
-    its score and colour are left alone. A new film is created as a bare
-    entry, with no review text, to be written up later.
+    A title already in the library just gains the watch (a film once per day,
+    a series its run of episodes); its score and colour are left alone. A new
+    title is created as a bare entry, with no review text, to be written up later.
     """
+    is_series = body.media_type == "tv"
     existing = await asyncio.to_thread(_existing_entry, body.tmdb_id)
     if existing is not None:
-        if existing["media_type"] != "movie":
-            # movies.tmdb_id is unique across films and series, so creating the
-            # film would overwrite the series stored under the same id.
+        if existing["media_type"] != body.media_type:
+            # movies.tmdb_id is unique across films and series, so creating one
+            # would overwrite the other stored under the same id.
             raise HTTPException(
                 status_code=409,
-                detail="This TMDB id is already stored as a series; only films can be logged here",
+                detail=(
+                    "This TMDB id is already stored as a film; it cannot be logged as a series"
+                    if is_series
+                    else "This TMDB id is already stored as a series; only films can be logged here"
+                ),
             )
         if existing["review_id"] is not None:
-            watch_count = await asyncio.to_thread(_add_watch, existing["review_id"], body.watched_date)
+            if is_series:
+                watch_count = await asyncio.to_thread(_add_episodes, existing["review_id"], body)
+            else:
+                watch_count = await asyncio.to_thread(_add_watch, existing["review_id"], body.watched_date)
             library_cache.invalidate()
             return {"review_id": existing["review_id"], "created": False, "watch_count": watch_count}
         if existing["deleted_id"] is not None:
@@ -345,7 +424,7 @@ async def log_watch(body: LogEntry, _admin: str = Depends(verify_admin)):
             )
 
     try:
-        movie_data = await tmdb_service.get_media_details(body.tmdb_id, "movie")
+        movie_data = await tmdb_service.get_media_details(body.tmdb_id, body.media_type)
     except Exception as exc:
         raise HTTPException(status_code=404, detail="Title not found on TMDB") from exc
     movie_id = await asyncio.to_thread(_upsert_movie_sync, movie_data)

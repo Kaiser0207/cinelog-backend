@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 RelatedTitle = Annotated[str, Field(max_length=300)]
@@ -188,13 +188,36 @@ class ReviewUpdate(BaseModel):
 
 
 class LogEntry(BaseModel):
-    """Quick diary entry: which film, which day, optionally a score and colour."""
+    """Quick diary entry: which title, which day, optionally a score and colour.
+
+    A series entry also says which episodes that day covered: one season and
+    an unbroken run ``episode_from``..``episode_to`` (the same number for one
+    episode). A film entry carries none of the three.
+    """
     tmdb_id: int = Field(gt=0)
     watched_date: date
     overall_score: Optional[float] = Field(None, ge=0, le=10)
     color_override: Optional[str] = None
+    media_type: Literal["movie", "tv"] = "movie"
+    # Season 0 is what TMDB calls the specials.
+    season: Optional[int] = Field(None, ge=0, le=200)
+    episode_from: Optional[int] = Field(None, ge=1, le=5000)
+    episode_to: Optional[int] = Field(None, ge=1, le=5000)
 
     _check_colour = field_validator("color_override")(_hex_colour)
+
+    @model_validator(mode="after")
+    def _check_episodes(self):
+        episodes = (self.season, self.episode_from, self.episode_to)
+        if self.media_type == "movie":
+            if any(value is not None for value in episodes):
+                raise ValueError("season and episodes only apply to a series")
+            return self
+        if any(value is None for value in episodes):
+            raise ValueError("a series entry needs season, episode_from and episode_to")
+        if self.episode_from > self.episode_to:
+            raise ValueError("episode_from must not be after episode_to")
+        return self
 
 
 class DraftBody(BaseModel):
@@ -237,6 +260,8 @@ class ReviewResponse(BaseModel):
     total_score: Optional[float] = None
     watch_dates: list[str] = Field(default_factory=list)
     watch_count: int = 0
+    # One per watch_history row, with its id and (for a series) the episodes.
+    watch_entries: list[dict[str, Any]] = Field(default_factory=list)
     is_deleted: bool = False
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

@@ -14,6 +14,11 @@ def film(film_id, score=8.0, dates=(), genres=("劇情",), directors=("Director"
     }
 
 
+def old_keys(total_card):
+    """The total card without the title counts added for series (covered in test_series_log)."""
+    return {key: value for key, value in total_card.items() if key not in ("films", "series")}
+
+
 def cards(items, year, today=TODAY):
     wrap = stats.build_wrap(items, year, today)
     return {card["type"]: card for card in wrap["cards"]}, [card["type"] for card in wrap["cards"]], wrap
@@ -22,7 +27,7 @@ def cards(items, year, today=TODAY):
 def test_wrap_with_a_single_film():
     by_type, order, wrap = cards([film(1, 9.0, ["2024-05-02"])], "2024")
     assert order == ["total", "top"]
-    assert by_type["total"] == {"type": "total", "watches": 1, "per_month": None, "prev_year": None, "diff": None}
+    assert old_keys(by_type["total"]) == {"type": "total", "watches": 1, "per_month": None, "prev_year": None, "diff": None}
     assert by_type["top"] == {"type": "top", "id": 1, "watched_on": "2024-05-02", "only_one": True}
     assert (wrap["year"], wrap["in_progress"], wrap["as_of"]) == ("2024", False, "2024-12-31")
 
@@ -36,7 +41,7 @@ def test_wrap_with_two_to_four_films_lists_them():
     assert order == ["total", "top", "films"]
     assert by_type["films"] == {"type": "films", "ids": [4, 3, 2]}
     # Three watches is the threshold for a monthly figure; 3 / 12 rounds to 0.3.
-    assert by_type["total"] == {"type": "total", "watches": 3, "per_month": 0.3, "prev_year": "2024", "diff": 1}
+    assert old_keys(by_type["total"]) == {"type": "total", "watches": 3, "per_month": 0.3, "prev_year": "2024", "diff": 1}
     assert by_type["top"] == {"type": "top", "id": 3, "watched_on": "2025-01-10", "only_one": False}
 
 
@@ -94,10 +99,10 @@ def test_year_in_progress():
     by_type, _, wrap = cards(items, "2026", date(2026, 3, 10))
     assert (wrap["in_progress"], wrap["as_of"]) == (True, "2026-03-10")
     # Divided by the months elapsed so far, and never compared with last year.
-    assert by_type["total"] == {"type": "total", "watches": 3, "per_month": 1.0, "prev_year": None, "diff": None}
+    assert old_keys(by_type["total"]) == {"type": "total", "watches": 3, "per_month": 1.0, "prev_year": None, "diff": None}
     finished = cards(items, "2026", date(2027, 3, 10))
     assert finished[2]["in_progress"] is False
-    assert finished[0]["total"] == {"type": "total", "watches": 3, "per_month": 0.3, "prev_year": "2025", "diff": 2}
+    assert old_keys(finished[0]["total"]) == {"type": "total", "watches": 3, "per_month": 0.3, "prev_year": "2025", "diff": 2}
 
 
 def test_previous_year_without_watches_gives_no_comparison():
@@ -126,7 +131,7 @@ def test_films_without_watch_dates_only_count_in_all_time():
     items = [film(2, 9.0, []), film(1, 7.0, ["2025-04-04"])]
     everything = stats.build_stats(items, "all", TODAY)
     assert (everything["films"], everything["watches"], everything["average"]) == (2, 1, 8.0)
-    assert everything["years"] == [{"year": "2025", "watches": 1, "films": 1}]
+    assert everything["years"] == [{"year": "2025", "watches": 1, "films": 1, "series": 0}]
     assert stats.build_stats(items, "2025", TODAY)["films"] == 1
     assert stats.build_wrap(items, "2026", TODAY) is None
     assert stats.build_wrap([film(1, 9.0, [])], "2025", TODAY) is None
@@ -145,7 +150,8 @@ def test_stats_payload():
         "all", "2026-12-17", "2026", "2026",
     )
     assert summary["years"] == [
-        {"year": "2026", "watches": 4, "films": 2}, {"year": "2025", "watches": 3, "films": 2},
+        {"year": "2026", "watches": 4, "films": 2, "series": 0},
+        {"year": "2025", "watches": 3, "films": 2, "series": 0},
     ]
     assert (summary["films"], summary["watches"], summary["average"]) == (5, 7, 8.9)
     assert summary["distribution"] == [
