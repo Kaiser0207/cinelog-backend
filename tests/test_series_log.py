@@ -169,3 +169,39 @@ def test_a_series_counts_as_one_title_and_its_days_are_not_rewatches():
 
     total = stats.build_wrap([series, film], "2026", today)["cards"][0]
     assert (total["type"], total["watches"], total["films"], total["series"]) == ("total", 5, 2, 1)
+
+
+def test_logging_refreshes_the_episode_counts_of_a_series_still_airing(client, admin_headers, fake_tmdb, db):
+    fake_tmdb[950] = {**SERIES, "number_of_episodes": 6, "seasons": [{"season_number": 1, "name": "Season 1", "episode_count": 6}]}
+    client.post("/api/log", json=entry("2026-12-10", 1, 6), headers=admin_headers)
+    assert client.get("/api/library").json()["items"][0]["seasons"] == [{"season_number": 1, "name": "Season 1", "episode_count": 6}]
+    title, poster = db("SELECT title, poster_path FROM movies")[0]
+
+    # Two more episodes and a second season have appeared since; so has a new poster and title.
+    fake_tmdb[950] = {**SERIES, "title": "Renamed", "poster_path": "/other.jpg"}
+    client.post("/api/log", json=entry("2026-12-17", 7), headers=admin_headers)
+    item = client.get("/api/library").json()["items"][0]
+    assert [season["episode_count"] for season in item["seasons"]] == [10, 8]
+    assert item["number_of_episodes"] == 18
+    # Only the counts are refreshed: the title and poster (and the colours taken from it) stay.
+    assert db("SELECT title, poster_path FROM movies") == [(title, poster)]
+
+
+def test_a_catalogue_that_cannot_be_reached_does_not_stop_the_log(client, admin_headers, fake_tmdb, db):
+    fake_tmdb[950] = SERIES
+    review_id = client.post("/api/log", json=entry("2026-12-16", 5, 9), headers=admin_headers).json()["review_id"]
+    del fake_tmdb[950]
+    response = client.post("/api/log", json=entry("2026-12-17", 10), headers=admin_headers)
+    assert response.json() == {"review_id": review_id, "created": False, "watch_count": 2}
+    assert [season["episode_count"] for season in client.get("/api/library").json()["items"][0]["seasons"]] == [10, 8]
+
+
+def test_a_film_log_does_not_ask_the_catalogue_again(client, admin_headers, fake_tmdb, add_film, monkeypatch):
+    add_film(900, "New Film")
+
+    async def boom(*args, **kwargs):
+        raise AssertionError("the catalogue must not be asked when an existing film is logged")
+
+    from services import tmdb as tmdb_service
+    monkeypatch.setattr(tmdb_service, "get_media_details", boom)
+    assert client.post("/api/log", json={"tmdb_id": 900, "watched_date": "2026-12-17"}, headers=admin_headers).status_code == 200

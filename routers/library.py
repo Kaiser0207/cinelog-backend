@@ -31,6 +31,8 @@ router = APIRouter(tags=["library"])
 
 SCORE_KEYS = ("emotion", "pacing", "acting", "cinematography", "soundtrack", "story")
 CAST_LIMIT = 6
+# How long a watch may wait for the catalogue while a series' episode counts are refreshed.
+SEASONS_TIMEOUT = 4.0
 SNIPPET_RADIUS = 30
 
 # One row per visible review. Genres keep the order they were stored in (the
@@ -361,6 +363,35 @@ def _add_episodes(review_id: int, body: LogEntry) -> int:
         return cur.fetchone()[0]
 
 
+def _store_seasons(movie_id: int, movie_data: dict) -> None:
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE movies SET number_of_seasons = %s, number_of_episodes = %s, seasons = %s WHERE id = %s",
+            (
+                movie_data.get("number_of_seasons"),
+                movie_data.get("number_of_episodes"),
+                json.dumps(movie_data["seasons"]),
+                movie_id,
+            ),
+        )
+
+
+async def _refresh_seasons(movie_id: int, tmdb_id: int) -> None:
+    """Bring a stored series' seasons and episode counts up to date.
+
+    They were saved when the series was first logged; one that is still airing
+    has gained episodes, or a season, since. Only those three fields are
+    touched, and a catalogue that cannot be reached leaves them as they are:
+    logging the watch matters more than the counts.
+    """
+    try:
+        movie_data = await asyncio.wait_for(tmdb_service.get_media_details(tmdb_id, "tv"), timeout=SEASONS_TIMEOUT)
+        if movie_data.get("seasons"):
+            await asyncio.to_thread(_store_seasons, movie_id, movie_data)
+    except Exception:  # noqa: BLE001 - best effort by design
+        return
+
+
 def _create_entry(movie_id: int, movie_data: dict, body: LogEntry) -> int:
     with db_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -412,6 +443,7 @@ async def log_watch(body: LogEntry, _admin: str = Depends(verify_admin)):
             )
         if existing["review_id"] is not None:
             if is_series:
+                await _refresh_seasons(existing["movie_id"], body.tmdb_id)
                 watch_count = await asyncio.to_thread(_add_episodes, existing["review_id"], body)
             else:
                 watch_count = await asyncio.to_thread(_add_watch, existing["review_id"], body.watched_date)
