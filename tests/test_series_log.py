@@ -181,29 +181,28 @@ def test_a_season_followed_over_several_days_is_one_viewing():
     assert (total["type"], total["watches"], total["films"], total["series"]) == ("total", 3, 2, 1)
 
 
-def test_a_series_counts_once_per_season_per_month():
+def test_a_series_counts_once_per_season():
     today = date(2027, 1, 20)
     # Two seasons in one month: two. One of them on the very same day as the other: still two.
     two_seasons = _series([("2026-12-01", 1), ("2026-12-05", 1), ("2026-12-05", 2), ("2026-12-09", 2)])
     assert stats.build_stats([two_seasons], "2026", today)["months"][11] == {"month": 12, "count": 2, "ids": [2, 2]}
 
-    # One season across two months: once in each, and so once in each year here.
+    # One season from one month into the next: once, on the last day, and so in that day's year.
     across = _series([("2026-12-30", 1), ("2026-12-31", 1), ("2027-01-01", 1), ("2027-01-02", 1)])
     payload = stats.build_stats([across], "all", today)
-    assert payload["watches"] == 2
-    assert payload["years"] == [
-        {"year": "2027", "watches": 1, "films": 1, "series": 1},
-        {"year": "2026", "watches": 1, "films": 1, "series": 1},
-    ]
+    assert payload["watches"] == 1
+    assert payload["years"] == [{"year": "2027", "watches": 1, "films": 1, "series": 1}]
     assert payload["rewatched"] == []
+    assert stats.build_wrap([across], "2026", today) is None
+    assert stats.build_stats([across], "2027", today)["months"][0] == {"month": 1, "count": 1, "ids": [2]}
 
-    # Days kept without episode numbers count together, once a month, apart from the numbered ones.
+    # Days kept without episode numbers count together as one more season, apart from the numbered ones.
     plain = _series([("2026-11-02", None), ("2026-11-09", None), ("2026-11-20", 1), ("2026-12-01", None)])
     months = stats.build_stats([plain], "2026", today)["months"]
-    assert (months[10]["count"], months[11]["count"]) == (2, 1)
+    assert (months[10]["count"], months[11]["count"]) == (1, 1)
 
 
-def test_the_year_in_review_dates_a_series_by_its_last_day_that_month():
+def test_the_year_in_review_dates_a_series_by_its_last_day():
     today = date(2027, 1, 20)
     series = _series([("2026-12-14", 1), ("2026-12-16", 1)], total_score=9.0)
     cards = {card["type"]: card for card in stats.build_wrap([series], "2026", today)["cards"]}

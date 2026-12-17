@@ -7,9 +7,10 @@ rule can be tested with hand-written items.
 
 A year is defined by watch dates: a film watched in 2025 and again in 2026
 belongs to both years, each counting only its own watches. A series (which
-also carries ``episodes``: ``date``, ``season``) counts once per season per
-month, however many days that took. Films without a score never count towards
-averages or the score distribution.
+also carries ``episodes``: ``date``, ``season``) counts once per season, on the
+last day of it, however many days that took; it belongs to the year of that
+day. Films without a score never count towards averages or the score
+distribution.
 """
 from __future__ import annotations
 
@@ -46,9 +47,9 @@ def _counted_days(item: dict) -> list[str]:
     """The days a title counts as watched.
 
     A film counts every day it was watched. A series counts once for each
-    season in each month, dated the last day that season was watched in that
-    month: a season followed over ten evenings is one viewing, not ten. Days
-    stored without episode numbers count together, once a month.
+    season, dated the last day that season was watched: a season followed over
+    ten evenings, or from one month into the next, is one viewing. Days stored
+    without episode numbers count together, as one more season.
     """
     days = item["watch_dates"]
     if not _is_series(item):
@@ -56,11 +57,10 @@ def _counted_days(item: dict) -> list[str]:
     seasons_on: dict[str, set] = {}
     for run in item.get("episodes") or ():
         seasons_on.setdefault(run["date"], set()).add(run["season"])
-    last: dict[tuple, str] = {}
+    last: dict[int | None, str] = {}
     for day in days:
         for season in seasons_on.get(day, {None}):
-            key = (day[:7], season)
-            last[key] = max(day, last.get(key, ""))
+            last[season] = max(day, last.get(season, ""))
     return sorted(last.values())
 
 
@@ -96,7 +96,7 @@ def _series_count(items: list[dict]) -> int:
 
 
 def _rewatched(items: list[dict], watches: list[tuple[str, dict]]) -> list[dict]:
-    # A series seen over several months or seasons was watched once, not rewatched.
+    # A series seen over several seasons was watched once, not rewatched.
     counts = Counter(item["id"] for _, item in watches if not _is_series(item))
     again = [{"id": item["id"], "count": counts[item["id"]]} for item in items if counts[item["id"]] > 1]
     return sorted(again, key=lambda entry: -entry["count"])[:4]
