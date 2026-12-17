@@ -54,7 +54,7 @@ def test_init_db_bounds_lock_waits_and_tolerates_a_concurrent_start(monkeypatch)
 
 
 def test_migrations_are_ordered_and_migration_3_only_adds():
-    assert [version for version, _ in database.MIGRATIONS] == [1, 2, 3]
+    assert [version for version, _ in database.MIGRATIONS] == [1, 2, 3, 4]
     statements = [s.strip() for s in database.MIGRATIONS[2][1].split(";") if s.strip()]
     for statement in statements:
         first_line = " ".join(statement.split())
@@ -82,10 +82,22 @@ def test_schema_after_migration_3(db, app_db):
     assert reviews["color_override"] == ("text", None)
     assert reviews["preview"] == ("jsonb", None)
     assert set(drafts) == {"key", "payload", "updated_at"}
-    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,)]
+    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,)]
+    watch = columns("watch_history")
+    for name in ("season_number", "episode_from", "episode_to"):
+        assert watch[name] == ("integer", None)
 
     # Starting again changes nothing.
     applied = db("SELECT version, applied_at FROM schema_migrations ORDER BY version")
     database.init_db()
     assert db("SELECT version, applied_at FROM schema_migrations ORDER BY version") == applied
     assert db("SHOW lock_timeout") == [("0",)]
+
+
+def test_migration_4_only_adds_nullable_columns_to_watch_history():
+    statements = [" ".join(s.split()) for s in database.MIGRATIONS[3][1].split(";") if s.strip()]
+    assert len(statements) == 3
+    for statement in statements:
+        assert statement.startswith("ALTER TABLE watch_history ADD COLUMN IF NOT EXISTS")
+        # Older releases insert (review_id, watched_date) only.
+        assert "NOT NULL" not in statement and "DEFAULT" not in statement

@@ -286,6 +286,17 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         """,
     ),
+    (
+        # Additive only. Which episodes of a series a watch covered: one row is
+        # one day, one season, one unbroken run of episodes. NULL for films and
+        # for series watches recorded before this existed.
+        4,
+        """
+        ALTER TABLE watch_history ADD COLUMN IF NOT EXISTS season_number INTEGER;
+        ALTER TABLE watch_history ADD COLUMN IF NOT EXISTS episode_from INTEGER;
+        ALTER TABLE watch_history ADD COLUMN IF NOT EXISTS episode_to INTEGER;
+        """,
+    ),
 )
 
 

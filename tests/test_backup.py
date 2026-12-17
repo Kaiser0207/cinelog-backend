@@ -419,7 +419,9 @@ def test_restore_builds_schema_only_up_to_the_exported_migrations(make_database,
     # and leaves the restored rows as they were.
     use_database(monkeypatch, target)
     database.init_db()
-    assert run_sql(target, "SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,)]
+    assert run_sql(target, "SELECT version FROM schema_migrations ORDER BY version") == [
+        (version,) for version, _ in database.MIGRATIONS
+    ]
     upgraded = export(client, admin_headers).json()["tables"]
     for name, table in payload["tables"].items():
         if name == "schema_migrations":
@@ -455,7 +457,7 @@ def test_round_trip_keeps_migration_3_data(app_db, make_database, client, admin_
     target = make_database()
     results = restore_export.restore(first, target)
     assert all(result.ok for result in results)
-    assert run_sql(target, "SELECT MAX(version) FROM schema_migrations") == [(3,)]
+    assert run_sql(target, "SELECT MAX(version) FROM schema_migrations") == [(database.MIGRATIONS[-1][0],)]
     use_database(monkeypatch, target)
     assert export(client, admin_headers).json()["tables"] == first["tables"]
     assert run_sql(target, "SELECT payload->'scores'->>'emotion' FROM review_drafts WHERE key = 'review:5'") == [("9.5",)]
