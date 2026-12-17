@@ -16,6 +16,7 @@ import asyncio
 import hmac
 import json
 import os
+import time
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -28,7 +29,8 @@ from psycopg2.extras import Json
 from database import db_conn
 from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
 from routers.auth import verify_admin
-from services import library_cache
+from routers.music import search_terms
+from services import itunes, library_cache
 from services import tmdb as tmdb_service
 from services.backup import export_database
 from services.poster_store import preview_poster_colors
@@ -109,6 +111,31 @@ def _preview_seed() -> dict[str, dict]:
     return {entry["spotify_track_id"]: entry["preview"] for entry in entries if entry.get("spotify_track_id")}
 
 
+# How many songs one run looks up in the music catalogue: it answers about twenty
+# requests a minute, and each song takes one per storefront.
+PREVIEW_LOOKUPS_PER_RUN = 10
+_CLIP_MATCH_TTL = 30 * 60
+# {spotify_track_id: (when, preview or None)}: what a dry run found, so the write
+# that follows stores exactly what was shown and asks the catalogue nothing more.
+_clip_matches: dict[str, tuple[float, dict | None]] = {}
+
+
+async def _matched_clip(row: dict) -> tuple[dict | None, bool]:
+    """The clip that is safely this row's song, and whether the catalogue was asked just now."""
+    now = time.monotonic()
+    for key in [key for key, (when, _) in _clip_matches.items() if now - when > _CLIP_MATCH_TTL]:
+        del _clip_matches[key]
+    known = _clip_matches.get(row["spotify_track_id"])
+    if known is not None:
+        return known[1], False
+    name, artist = search_terms(row["track_name"], row["track_artist"] or "")
+    candidates = await itunes.search_previews(name, artist)
+    match = itunes.confident_match(candidates, row["track_name"], (row["title"], row["title_en"], row["original_title"]))
+    preview = itunes.as_preview(match) if match else None
+    _clip_matches[row["spotify_track_id"]] = (now, preview)
+    return preview, True
+
+
 @router.get("/backfill/status")
 async def backfill_status(_admin: str = Depends(verify_admin)):
     """Admin-only: how many visible films still lack each backfilled column."""
@@ -151,7 +178,8 @@ def _backfill_rows() -> list[dict]:
             SELECT r.id, r.spotify_track_id, r.preview,
                    m.id, m.tmdb_id, m.media_type, m.title, m.poster_path,
                    m.title_zh, m.title_en, m.original_title, m.backdrops,
-                   m.poster_colors, m.color_palette
+                   m.poster_colors, m.color_palette,
+                   r.spotify_track_name, r.spotify_artist_name
             FROM reviews r JOIN movies m ON m.id = r.movie_id
             WHERE r.is_deleted = FALSE
             ORDER BY r.id DESC
@@ -162,6 +190,7 @@ def _backfill_rows() -> list[dict]:
             "movie_id", "tmdb_id", "media_type", "title", "poster_path",
             "title_zh", "title_en", "original_title", "backdrops",
             "poster_colors", "color_palette",
+            "track_name", "track_artist",
         )
         return [dict(zip(keys, row)) for row in cur.fetchall()]
 
@@ -253,8 +282,28 @@ async def backfill(
 
     if "previews" in wanted:
         seed = _preview_seed()
+        looked_up = 0
+        search_down = False
         for row in rows:
-            preview = seed.get(row["spotify_track_id"]) if row["preview"] is None else None
+            if row["preview"] is not None or not row["spotify_track_id"]:
+                continue
+            preview = seed.get(row["spotify_track_id"])
+            if not preview and row["track_name"] and not search_down:
+                # A song chosen without its clip: take the clip only when one is safely that song.
+                if row["spotify_track_id"] not in _clip_matches and looked_up >= PREVIEW_LOOKUPS_PER_RUN:
+                    errors.append({"review_id": row["review_id"], "title": row["title"], "field": "previews", "error": "clip lookup postponed to the next run"})
+                    continue
+                try:
+                    preview, fresh = await _matched_clip(row)
+                except RuntimeError:
+                    search_down = True
+                    errors.append({"review_id": None, "field": "previews", "error": "preview search is unavailable"})
+                    continue
+                if fresh:
+                    looked_up += 1
+                    await asyncio.sleep(0.3)
+                if not preview:
+                    errors.append({"review_id": row["review_id"], "title": row["title"], "field": "previews", "error": "no clip is safely this song"})
             if preview:
                 change(row, "preview", preview)
                 writes.append((

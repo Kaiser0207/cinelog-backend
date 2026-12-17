@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import Query as QueryParam
@@ -17,18 +18,51 @@ from services import itunes
 router = APIRouter(tags=["music"])
 
 
+# The part of a song's name worth searching for: "Song - from the film" finds more without the tail.
+_NAME_TAIL = re.compile(r"\s+[-–—(].*$")
+
+
+def search_terms(song: str, artist: str) -> tuple[str, str]:
+    """What to ask the catalogue for a song: its name without the tail, and its first artist."""
+    name = _NAME_TAIL.sub("", song or "").strip() or (song or "").strip()
+    return name, (artist or "").split(",")[0].strip()
+
+
+def _film_titles(review_id: int) -> list[str] | None:
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT m.title, m.title_en, m.original_title FROM reviews r JOIN movies m ON m.id = r.movie_id "
+            "WHERE r.id = %s AND r.is_deleted = FALSE",
+            (review_id,),
+        )
+        row = cur.fetchone()
+    return [title for title in row if title] if row else None
+
+
 @router.get("/api/music/preview-search")
 async def preview_search(
     name: str = QueryParam(..., min_length=1, max_length=300),
     artist: str = QueryParam("", max_length=300),
+    song: str = QueryParam("", max_length=300, description="The chosen song's full name, to suggest a clip for it"),
+    review_id: int | None = QueryParam(None, ge=1, description="The review the song is for"),
     _admin: str = Depends(verify_admin),
 ):
-    """Admin-only: preview candidates for a track, to audition in the editor."""
+    """Admin-only: preview candidates for a track, to audition in the editor.
+
+    With ``song`` and ``review_id``, ``suggested`` is the id of the one
+    candidate that is safely that song in that film, or null when the choice
+    should be made by ear.
+    """
     try:
         candidates = await itunes.search_previews(name.strip(), artist.strip())
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail="Preview search is unavailable right now") from exc
-    return {"candidates": candidates}
+    suggested = None
+    if song.strip() and review_id is not None:
+        titles = await asyncio.to_thread(_film_titles, review_id)
+        match = itunes.confident_match(candidates, song.strip(), titles or ())
+        suggested = match.get("itunes_id") if match else None
+    return {"candidates": candidates, "suggested": suggested}
 
 
 def _load_preview(review_id: int):

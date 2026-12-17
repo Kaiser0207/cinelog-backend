@@ -4,7 +4,8 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Any
+import unicodedata
+from typing import Any, Iterable
 
 import httpx
 
@@ -37,6 +38,69 @@ def as_preview(candidate: dict[str, Any]) -> dict[str, Any]:
     """The stored ``preview`` object for a candidate."""
     keys = ("url", "itunes_id", "name", "artist", "album", "apple_url", "artwork")
     return {key: candidate.get(key) for key in keys}
+
+
+# Words that make a recording another version of the song rather than the song itself.
+_VERSION_WORDS = frozenset((
+    "instrumental", "karaoke", "cover", "live", "remix", "mix", "acoustic", "demo", "edit", "version",
+    "remaster", "remastered", "reprise", "piano", "orchestral", "tribute", "extended", "radio",
+))
+# What may follow a song's name without making it another version: who else is on it, where it is from.
+_CREDIT_WORDS = frozenset(("feat", "ft", "featuring", "with", "from", "original"))
+
+
+def _words(text: str | None) -> list[str]:
+    """Lower-case Latin words and numbers of a name; accents folded, everything else dropped."""
+    # An apostrophe joins a word ("Muad'Dib", "Widow's"), straight or curly.
+    joined = re.sub(r"['’‘`]", "", text or "")
+    folded = unicodedata.normalize("NFKD", joined).encode("ascii", "ignore").decode().lower()
+    return re.findall(r"[a-z0-9]+", folded)
+
+
+def _same_song(wanted: list[str], offered: list[str]) -> bool:
+    """Whether two names are one song: equal, or one only adds a credit ("feat. X", "from Y")."""
+    if not wanted or not offered:
+        return False
+    short, long = sorted((wanted, offered), key=len)
+    if long[:len(short)] != short:
+        return False
+    extra = long[len(short):]
+    return not extra or (extra[0] in _CREDIT_WORDS and not _VERSION_WORDS.intersection(extra))
+
+
+def _names_film(album: list[str], film_titles: Iterable[str | None]) -> bool:
+    padded = f" {' '.join(album)} "
+    for title in film_titles:
+        words = _words(title)
+        # A title of a word or two letters ("Up", "It") would be found in anything.
+        if len("".join(words)) >= 3 and f" {' '.join(words)} " in padded:
+            return True
+    return False
+
+
+def confident_match(
+    candidates: list[dict[str, Any]], song: str, film_titles: Iterable[str | None] = (),
+) -> dict[str, Any] | None:
+    """The one candidate that is safely this song, or None when a person should choose.
+
+    Several recordings share a name (another film's cue, an instrumental, a
+    cover), so a name alone is not enough: the candidate must carry the song's
+    name and sit on an album that names the film. When more than one does, they
+    must be the same recording (the same name on the same album, as two
+    storefronts list it); otherwise nothing is picked.
+    """
+    wanted = _words(song)
+    titles = list(film_titles)
+    fits = [
+        candidate for candidate in candidates
+        if _same_song(wanted, _words(candidate.get("name"))) and _names_film(_words(candidate.get("album")), titles)
+    ]
+    if not fits:
+        return None
+    exact = [candidate for candidate in fits if _words(candidate.get("name")) == wanted]
+    pool = exact or fits
+    recordings = {(tuple(_words(candidate.get("name"))), tuple(_words(candidate.get("album")))) for candidate in pool}
+    return pool[0] if len(recordings) == 1 else None
 
 
 async def search_previews(name: str, artist: str = "") -> list[dict[str, Any]]:
