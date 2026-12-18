@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
 
 from database import db_conn
-from models import ListCreate, ListReplace
+from models import ListCreate, ListOrder, ListReplace
 from routers.auth import is_admin_authorization, verify_admin
 from services import stats
 
@@ -90,6 +90,32 @@ async def create_list(body: ListCreate, _admin: str = Depends(verify_admin)):
             return _one(cur, cur.fetchone()[0])
 
     return JSONResponse(status_code=201, content=await asyncio.to_thread(_create))
+
+
+# Declared before "/{list_id}" so "order" is not read as a list id.
+@router.put("/order")
+async def reorder_lists(body: ListOrder, _admin: str = Depends(verify_admin)):
+    """Admin-only: set the order the lists are shown in.
+
+    ``ids`` must name every list exactly once, so a page that was open while a
+    list was added or deleted elsewhere cannot leave one without a place.
+    Answers with every list, in the new order, as an admin reads them.
+    """
+
+    def _reorder() -> list[dict]:
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM lists FOR UPDATE")
+            existing = {row[0] for row in cur.fetchall()}
+            if set(body.ids) != existing:
+                raise HTTPException(status_code=409, detail="The order must name every list exactly once")
+            psycopg2.extras.execute_values(
+                cur,
+                "UPDATE lists SET sort_order = v.place FROM (VALUES %s) AS v(id, place) WHERE lists.id = v.id",
+                [(list_id, place) for place, list_id in enumerate(body.ids, start=1)],
+            )
+        return _visible_lists(True)
+
+    return {"items": await asyncio.to_thread(_reorder)}
 
 
 @router.put("/{list_id}")

@@ -325,3 +325,48 @@ def test_a_list_holds_at_most_200_titles(client, admin_headers, make_list, save,
     response = save(list_id, "Long", "", items_of(*((review_id, "") for review_id in reversed(review_ids[:200]))))
     assert response.status_code == 200
     assert [item["review_id"] for item in response.json()["items"]] == review_ids[:200][::-1]
+
+
+def test_the_lists_can_be_put_in_another_order(client, admin_headers, add_film, make_list, db):
+    review_id = add_film(1)
+    first, second, third = make_list("First", review_id), make_list("Second", review_id), make_list("Third", review_id)
+    db("UPDATE lists SET updated_at = '2020-01-01 00:00:00+00'")
+
+    response = client.put("/api/lists/order", json={"ids": [third, first, second]}, headers=admin_headers)
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [third, first, second]
+    assert [item["id"] for item in client.get("/api/lists").json()["items"]] == [third, first, second]
+    one = client.get(f"/api/lists/{first}").json()
+    assert (one["position"], one["total"]) == (2, 3)
+    # Moving a list is not editing it.
+    assert {item["updated_on"] for item in client.get("/api/lists").json()["items"]} == {"2020-01-01"}
+
+    # A new list still goes to the end.
+    fourth = make_list("Fourth", review_id)
+    assert [item["id"] for item in client.get("/api/lists").json()["items"]] == [third, first, second, fourth]
+
+
+def test_an_order_must_name_every_list_once(client, admin_headers, add_film, make_list):
+    review_id = add_film(1)
+    first, second = make_list("First", review_id), make_list("Second", review_id)
+    before = [item["id"] for item in client.get("/api/lists").json()["items"]]
+
+    for ids in ([first], [first, second, 999], [second, 999]):
+        assert client.put("/api/lists/order", json={"ids": ids}, headers=admin_headers).status_code == 409
+    assert client.put("/api/lists/order", json={"ids": [first, first, second]}, headers=admin_headers).status_code == 422
+    assert client.put("/api/lists/order", json={}, headers=admin_headers).status_code == 422
+    assert [item["id"] for item in client.get("/api/lists").json()["items"]] == before
+
+
+def test_ordering_is_admin_only_and_counts_empty_lists(client, admin_headers, add_film, make_list):
+    review_id = add_film(1)
+    full = make_list("Full", review_id)
+    empty = make_list("Empty")
+    for headers in ({}, NOT_A_TOKEN):
+        assert client.put("/api/lists/order", json={"ids": [empty, full]}, headers=headers).status_code == 403
+
+    # The empty list visitors cannot see still has to be placed.
+    assert client.put("/api/lists/order", json={"ids": [full]}, headers=admin_headers).status_code == 409
+    response = client.put("/api/lists/order", json={"ids": [empty, full]}, headers=admin_headers)
+    assert [item["id"] for item in response.json()["items"]] == [empty, full]
+    assert [item["id"] for item in client.get("/api/lists").json()["items"]] == [full]

@@ -407,6 +407,17 @@ class ListItemIn(BaseModel):
     note: ListItemNote = ""
 
 
+class ListOrder(BaseModel):
+    """Every list's id, in the order the lists should be shown."""
+    ids: list[int] = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def _check_unique_ids(self):
+        if len(self.ids) != len(set(self.ids)):
+            raise ValueError("a list can appear in the order only once")
+        return self
+
+
 class ListReplace(BaseModel):
     """A whole list as it should read after the save.
 
