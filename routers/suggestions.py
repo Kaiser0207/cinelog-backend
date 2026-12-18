@@ -17,6 +17,7 @@ from database import db_conn
 from models import SuggestionCreate, SuggestionResponse, SuggestionStatusUpdate
 from notify import send_discord_alert
 from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
+from routers import watchlist
 from routers.auth import verify_admin
 
 logger = logging.getLogger(__name__)
@@ -72,11 +73,12 @@ async def create_suggestion(
             cur.execute(
                 f"""
                 INSERT INTO suggestions
-                    (tmdb_id, title, media_type, poster_path, note, submitter_name, submitter_ip)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    (tmdb_id, title, media_type, poster_path, note, submitter_name, submitter_ip,
+                     public_credit)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING {_COLS}
                 """,
-                (body.tmdb_id, title, media_type, body.poster_path, note, name, ip),
+                (body.tmdb_id, title, media_type, body.poster_path, note, name, ip, body.public_credit),
             )
             return _row_to_suggestion(cur.fetchone())
 
@@ -121,9 +123,16 @@ async def update_suggestion_status(
     body: SuggestionStatusUpdate,
     _admin: str = Depends(verify_admin),
 ):
-    """Admin-only: mark a suggestion adopted / dismissed / new."""
+    """Admin-only: mark a suggestion adopted / dismissed / new.
+
+    Adopting one puts its title on the watchlist; taking the adoption back
+    takes the title off again.
+    """
     if body.status not in _ALLOWED_STATUS:
         raise HTTPException(status_code=400, detail="Invalid status")
+
+    # Looked up before the transaction so no connection is held while TMDB answers.
+    entry = await watchlist.adoption_fields(suggestion_id) if body.status == "adopted" else None
 
     def _update() -> dict | None:
         with db_conn() as conn, conn.cursor() as cur:
@@ -132,7 +141,13 @@ async def update_suggestion_status(
                 (body.status, suggestion_id),
             )
             row = cur.fetchone()
-            return _row_to_suggestion(row) if row else None
+            if row is None:
+                return None
+            if body.status != "adopted":
+                watchlist.release_suggestion(cur, suggestion_id)
+            elif entry is not None:
+                watchlist.add_for_suggestion(cur, entry)
+            return _row_to_suggestion(row)
 
     updated = await asyncio.to_thread(_update)
     if updated is None:
@@ -146,6 +161,8 @@ async def delete_suggestion(suggestion_id: int, _admin: str = Depends(verify_adm
 
     def _delete() -> int:
         with db_conn() as conn, conn.cursor() as cur:
+            # Before the row goes: afterwards its watchlist entry no longer points at it.
+            watchlist.release_suggestion(cur, suggestion_id)
             cur.execute("DELETE FROM suggestions WHERE id = %s", (suggestion_id,))
             return cur.rowcount
 

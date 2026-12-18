@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from database import db_conn
 from models import LogEntry
 from ratelimit import check_global_rate_limit, check_rate_limit, client_ip
+from routers import watchlist
 from routers.auth import verify_admin
 from routers.reviews import _upsert_movie_sync, has_review_text, resolve_scores
 from services import library_cache, poster_colors, stats
@@ -453,6 +454,7 @@ async def log_watch(body: LogEntry, _admin: str = Depends(verify_admin)):
             else:
                 watch_count = await asyncio.to_thread(_add_watch, existing["review_id"], body.watched_date)
             library_cache.invalidate()
+            await asyncio.to_thread(watchlist.remove_title, body.tmdb_id, body.media_type)
             return {"review_id": existing["review_id"], "created": False, "watch_count": watch_count}
         if existing["deleted_id"] is not None:
             raise HTTPException(
@@ -471,6 +473,7 @@ async def log_watch(body: LogEntry, _admin: str = Depends(verify_admin)):
 
     review_id = await asyncio.to_thread(_create_entry, movie_id, movie_data, body)
     library_cache.invalidate()
+    await asyncio.to_thread(watchlist.remove_title, body.tmdb_id, body.media_type)
     return JSONResponse(
         status_code=201,
         content={"review_id": review_id, "created": True, "watch_count": 1},

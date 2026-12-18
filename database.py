@@ -297,6 +297,49 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         ALTER TABLE watch_history ADD COLUMN IF NOT EXISTS episode_to INTEGER;
         """,
     ),
+    (
+        # Additive only. The watchlist holds one row per title that is not
+        # logged yet; lists are ordered picks of reviews. An older release
+        # inserts suggestions without public_credit, hence its default, and
+        # deletes them without knowing the watchlist, hence SET NULL rather
+        # than a foreign key that would refuse the delete.
+        5,
+        """
+        ALTER TABLE suggestions ADD COLUMN IF NOT EXISTS public_credit BOOLEAN NOT NULL DEFAULT FALSE;
+        CREATE TABLE IF NOT EXISTS watchlist (
+            id SERIAL PRIMARY KEY,
+            tmdb_id INTEGER NOT NULL,
+            media_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            title_zh TEXT,
+            title_en TEXT,
+            original_title TEXT,
+            poster_path TEXT,
+            release_year INTEGER,
+            directors JSONB NOT NULL DEFAULT '[]',
+            overview TEXT,
+            note TEXT,
+            suggestion_id INTEGER REFERENCES suggestions(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (tmdb_id, media_type)
+        );
+        CREATE TABLE IF NOT EXISTS lists (
+            id SERIAL PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS list_items (
+            list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+            review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (list_id, review_id)
+        );
+        """,
+    ),
 )
 
 

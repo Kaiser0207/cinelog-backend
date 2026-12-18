@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 
 RelatedTitle = Annotated[str, Field(max_length=300)]
@@ -347,6 +347,9 @@ class SuggestionCreate(BaseModel):
     poster_path: Optional[str] = Field(None, max_length=2048)
     note: Optional[str] = Field(None, max_length=1000)
     submitter_name: Optional[str] = Field(None, max_length=60)
+    # True only when the form told the visitor that an adopted suggestion
+    # shows their name and note on the public watchlist.
+    public_credit: bool = False
 
 
 class SuggestionResponse(BaseModel):
@@ -363,6 +366,63 @@ class SuggestionResponse(BaseModel):
 
 class SuggestionStatusUpdate(BaseModel):
     status: Literal["new", "adopted", "dismissed"]
+
+
+# ---------------------------------------------------------------------------
+# Watchlist (titles to watch, not logged yet)
+# ---------------------------------------------------------------------------
+
+WatchlistNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+
+
+class WatchlistCreate(BaseModel):
+    tmdb_id: int = Field(gt=0)
+    media_type: Literal["movie", "tv"]
+    note: Optional[WatchlistNote] = None
+
+
+class WatchlistNoteUpdate(BaseModel):
+    # Required so an empty body cannot clear the note by accident; an explicit
+    # null or empty string is how it is cleared.
+    note: Optional[WatchlistNote]
+
+
+# ---------------------------------------------------------------------------
+# Lists (named, ordered picks from the library)
+# ---------------------------------------------------------------------------
+
+# Lengths are checked after the surrounding whitespace is removed.
+ListTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+ListDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+ListItemNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class ListCreate(BaseModel):
+    title: ListTitle
+    description: ListDescription = ""
+
+
+class ListItemIn(BaseModel):
+    review_id: int = Field(gt=0)
+    note: ListItemNote = ""
+
+
+class ListReplace(BaseModel):
+    """A whole list as it should read after the save.
+
+    ``description`` and ``items`` have no default: this replaces everything,
+    so a body that left one out would silently empty it.
+    """
+    title: ListTitle
+    description: ListDescription
+    items: list[ListItemIn] = Field(max_length=200)
+
+    @model_validator(mode="after")
+    def _check_unique_reviews(self):
+        ids = [item.review_id for item in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("a review can appear in a list only once")
+        return self
 
 
 # ---------------------------------------------------------------------------

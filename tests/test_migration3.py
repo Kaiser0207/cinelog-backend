@@ -54,7 +54,7 @@ def test_init_db_bounds_lock_waits_and_tolerates_a_concurrent_start(monkeypatch)
 
 
 def test_migrations_are_ordered_and_migration_3_only_adds():
-    assert [version for version, _ in database.MIGRATIONS] == [1, 2, 3, 4]
+    assert [version for version, _ in database.MIGRATIONS] == [1, 2, 3, 4, 5]
     statements = [s.strip() for s in database.MIGRATIONS[2][1].split(";") if s.strip()]
     for statement in statements:
         first_line = " ".join(statement.split())
@@ -82,7 +82,7 @@ def test_schema_after_migration_3(db, app_db):
     assert reviews["color_override"] == ("text", None)
     assert reviews["preview"] == ("jsonb", None)
     assert set(drafts) == {"key", "payload", "updated_at"}
-    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,)]
+    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,), (5,)]
     watch = columns("watch_history")
     for name in ("season_number", "episode_from", "episode_to"):
         assert watch[name] == ("integer", None)
@@ -101,3 +101,26 @@ def test_migration_4_only_adds_nullable_columns_to_watch_history():
         assert statement.startswith("ALTER TABLE watch_history ADD COLUMN IF NOT EXISTS")
         # Older releases insert (review_id, watched_date) only.
         assert "NOT NULL" not in statement and "DEFAULT" not in statement
+
+
+def test_migration_5_only_adds_and_can_run_again(db, app_db):
+    statements = [" ".join(s.split()) for s in database.MIGRATIONS[4][1].split(";") if s.strip()]
+    assert [statement.split("(")[0].strip() for statement in statements] == [
+        "ALTER TABLE suggestions ADD COLUMN IF NOT EXISTS public_credit BOOLEAN NOT NULL DEFAULT FALSE",
+        "CREATE TABLE IF NOT EXISTS watchlist",
+        "CREATE TABLE IF NOT EXISTS lists",
+        "CREATE TABLE IF NOT EXISTS list_items",
+    ]
+
+    # An older release inserts a suggestion without the new column.
+    db("INSERT INTO suggestions (title) VALUES ('from an older release')")
+    assert db("SELECT public_credit FROM suggestions") == [(False,)]
+    db("INSERT INTO watchlist (tmdb_id, media_type, title) VALUES (1, 'movie', 'kept')")
+
+    # A deploy that died after the statements ran but before the version was
+    # recorded runs them again; nothing is lost and nothing fails.
+    db("DELETE FROM schema_migrations WHERE version = 5")
+    database.init_db()
+    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,), (5,)]
+    assert db("SELECT title FROM watchlist") == [("kept",)]
+    assert db("SELECT title, public_credit FROM suggestions") == [("from an older release", False)]

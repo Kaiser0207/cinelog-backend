@@ -27,6 +27,9 @@ CONTENT_TABLES = {
     "suggestions",
     "review_reactions",
     "review_drafts",
+    "watchlist",
+    "lists",
+    "list_items",
     "schema_migrations",
 }
 REVIEW_TEXT = "第一幕很慢，但結尾值得 🎬✨\n「引號」與 'quotes' \\ 反斜線"
@@ -150,6 +153,9 @@ def test_export_envelope_and_table_selection(app_db, client, admin_headers):
         "suggestions": 2,
         "review_reactions": 2,
         "review_drafts": 0,
+        "watchlist": 0,
+        "lists": 0,
+        "list_items": 0,
         "schema_migrations": len(database.MIGRATIONS),
     }
 
@@ -461,6 +467,47 @@ def test_round_trip_keeps_migration_3_data(app_db, make_database, client, admin_
     use_database(monkeypatch, target)
     assert export(client, admin_headers).json()["tables"] == first["tables"]
     assert run_sql(target, "SELECT payload->'scores'->>'emotion' FROM review_drafts WHERE key = 'review:5'") == [("9.5",)]
+
+
+def test_round_trip_keeps_migration_5_data(app_db, make_database, client, admin_headers, monkeypatch):
+    seed_edge_cases(app_db)
+    run_sql(
+        app_db,
+        """
+        UPDATE suggestions SET public_credit = TRUE, status = 'adopted' WHERE id = 4;
+        INSERT INTO watchlist (id, tmdb_id, media_type, title, title_zh, release_year, directors,
+                               note, suggestion_id, created_at) VALUES
+          (7, 27205, 'movie', 'Inception', '全面啟動', 2010, '["Christopher Nolan"]',
+           '找一天重看 🌀', 4, '2026-12-17 16:30:00.5+00'),
+          (9, 1399, 'tv', 'No details', NULL, NULL, '[]', NULL, NULL, '2026-12-18 01:00:00+00');
+        INSERT INTO lists (id, title, description, sort_order, created_at, updated_at) VALUES
+          (3, '2026 年度十佳', '一句說明', 1, '2026-12-01 00:00:00+00', '2026-12-18 02:03:04.000005+00'),
+          (4, 'Empty', '', 2, '2026-12-02 00:00:00+00', '2026-12-02 00:00:00+00');
+        INSERT INTO list_items (list_id, review_id, position, note) VALUES
+          (3, 6, 0, '被刪掉的也留著'), (3, 5, 1, '');
+        """,
+    )
+    first = export(client, admin_headers).json()
+    counts = {name: first["tables"][name]["count"] for name in ("watchlist", "lists", "list_items")}
+    assert counts == {"watchlist": 2, "lists": 2, "list_items": 2}
+
+    # The new tables point at suggestions, lists and reviews, so they can only
+    # be filled after those.
+    target = make_database()
+    results = restore_export.restore(first, target)
+    assert all(result.ok for result in results)
+    use_database(monkeypatch, target)
+    assert export(client, admin_headers).json()["tables"] == first["tables"]
+    assert run_sql(target, "SELECT id, suggestion_id, directors->>0 FROM watchlist ORDER BY id") == [
+        (7, 4, "Christopher Nolan"), (9, None, None),
+    ]
+    assert run_sql(target, "SELECT public_credit FROM suggestions ORDER BY id") == [(True,), (False,)]
+    assert client.get("/api/lists/3").json()["items"] == [{"review_id": 5, "note": ""}]
+    # Sequences continue after the restored rows.
+    assert run_sql(target, "INSERT INTO lists (title, sort_order) VALUES ('next', 3) RETURNING id") == [(5,)]
+    assert run_sql(
+        target, "INSERT INTO watchlist (tmdb_id, media_type, title) VALUES (1, 'movie', 'next') RETURNING id"
+    ) == [(10,)]
 
 
 def test_verify_only_leaves_the_database_unchanged(app_db, make_database, client, admin_headers, monkeypatch, tmp_path, capsys):
