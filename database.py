@@ -340,6 +340,34 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         """,
     ),
+    (
+        # Additive only. Titles on a list that are not in the library: what
+        # TMDB said about each when it was put on the list, and the colours of
+        # its poster, so the public page never waits on TMDB. Positions share
+        # one sequence with list_items. A title that is logged later is read
+        # as its review (routers/lists.py) until the list is saved again.
+        6,
+        """
+        CREATE TABLE IF NOT EXISTS list_titles (
+            list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+            tmdb_id INTEGER NOT NULL,
+            media_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            title_zh TEXT,
+            title_en TEXT,
+            original_title TEXT,
+            poster_path TEXT,
+            backdrop_path TEXT,
+            release_year INTEGER,
+            directors JSONB NOT NULL DEFAULT '[]',
+            genres JSONB NOT NULL DEFAULT '[]',
+            poster_colors JSONB,
+            position INTEGER NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (list_id, tmdb_id, media_type)
+        );
+        """,
+    ),
 )
 
 

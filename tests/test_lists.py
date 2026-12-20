@@ -1,5 +1,8 @@
-"""Lists of titles from the library: /api/lists."""
+"""Lists: reviews from the library and titles that are not logged, /api/lists."""
 import pytest
+
+from conftest import poster_bytes
+from services import poster_colors
 
 NOT_A_TOKEN = {"Authorization": "Bearer not-a-token"}
 
@@ -370,3 +373,173 @@ def test_ordering_is_admin_only_and_counts_empty_lists(client, admin_headers, ad
     response = client.put("/api/lists/order", json={"ids": [empty, full]}, headers=admin_headers)
     assert [item["id"] for item in response.json()["items"]] == [empty, full]
     assert [item["id"] for item in client.get("/api/lists").json()["items"]] == [full]
+
+
+# ---------------------------------------------------------------------------
+# Titles that are not logged
+# ---------------------------------------------------------------------------
+
+def title(tmdb_id, note="", media_type="movie"):
+    return {"tmdb_id": tmdb_id, "media_type": media_type, "note": note}
+
+
+def review(review_id, note=""):
+    return {"review_id": review_id, "note": note}
+
+
+@pytest.fixture
+def save_titles(client, admin_headers):
+    """PUT a whole list the way an editor that shows titles does."""
+
+    def put(list_id, items, title="A list", description=""):
+        body = {"title": title, "description": description, "items": list(items), "with_titles": True}
+        return client.put(f"/api/lists/{list_id}", json=body, headers=admin_headers)
+
+    return put
+
+
+@pytest.fixture
+def new_list(client, admin_headers):
+    return lambda name="Seen": client.post("/api/lists", json={"title": name}, headers=admin_headers).json()["id"]
+
+
+def titles_stored(db):
+    return db("SELECT list_id, tmdb_id, media_type, position, note FROM list_titles ORDER BY list_id, position")
+
+
+def film_900():
+    """What the API shows for fake_tmdb's film 900 put on a list."""
+    return {
+        "tmdb_id": 900, "media_type": "movie", "title": "New Film", "title_zh": "新片", "title_en": "New Film",
+        "original_title": "New Film", "poster_path": "/new.jpg", "backdrop_path": "/bd.jpg", "release_year": 2026,
+        "directors": ["Director One"], "genres": ["劇情"],
+        # The colours a film gets when it is logged, from the same poster.
+        "colors": poster_colors.colors_for(poster_colors.build(*poster_colors.extract_pair(poster_bytes()))),
+    }
+
+
+def test_a_title_that_is_not_logged_is_listed_with_what_tmdb_says(client, add_film, save_titles, new_list, fake_tmdb, db):
+    first, second = add_film(1), add_film(2)
+    list_id = new_list()
+    response = save_titles(list_id, [review(first), title(900, " 看過，沒寫 "), review(second, "x")])
+    assert response.status_code == 200
+    expected = [review(first), {"film": film_900(), "note": "看過，沒寫"}, review(second, "x")]
+    assert response.json()["items"] == expected
+    assert expected[1]["film"]["colors"] != poster_colors.NEUTRAL
+    assert client.get(f"/api/lists/{list_id}").json()["items"] == expected
+    assert titles_stored(db) == [(list_id, 900, "movie", 1, "看過，沒寫")]
+    assert stored(db) == [(list_id, first, ""), (list_id, second, "x")]
+
+
+def test_a_list_of_titles_alone_is_shown_to_visitors(client, save_titles, new_list, fake_tmdb, db):
+    list_id = new_list()
+    assert save_titles(list_id, [title(900)]).status_code == 200
+    for headers in ({}, NOT_A_TOKEN):
+        assert [item["id"] for item in client.get("/api/lists", headers=headers).json()["items"]] == [list_id]
+
+
+def test_saving_again_keeps_a_title_without_asking_tmdb(add_film, save_titles, new_list, fake_tmdb, db):
+    review_id = add_film(1)
+    list_id = new_list()
+    film = save_titles(list_id, [title(900, "a"), review(review_id)]).json()["items"][0]["film"]
+
+    fake_tmdb.clear()  # TMDB would fail now; it is not asked again.
+    again = save_titles(list_id, [review(review_id), title(900, "b")])
+    assert again.status_code == 200
+    assert again.json()["items"] == [review(review_id), {"film": film, "note": "b"}]
+    assert titles_stored(db) == [(list_id, 900, "movie", 1, "b")]
+
+    # Left out of a save, it is gone.
+    assert save_titles(list_id, [review(review_id)]).json()["items"] == [review(review_id)]
+    assert titles_stored(db) == []
+
+
+def test_a_title_tmdb_cannot_read_saves_nothing(client, add_film, save_titles, new_list, fake_tmdb, db):
+    review_id = add_film(1)
+    list_id = new_list()
+    save_titles(list_id, [review(review_id, "kept")], title="Before")
+    assert save_titles(list_id, [title(901)], title="After").status_code == 502
+    assert client.get(f"/api/lists/{list_id}").json()["title"] == "Before"
+    assert stored(db) == [(list_id, review_id, "kept")]
+    assert titles_stored(db) == []
+    # An unknown list says so before TMDB is asked.
+    assert save_titles(9999, [title(901)]).status_code == 404
+
+
+def test_a_title_logged_later_reads_as_its_review(client, admin_headers, add_film, save_titles, new_list, fake_tmdb, db):
+    other = add_film(1)
+    list_id = new_list()
+    unlogged = save_titles(list_id, [review(other), title(900, "沒寫的那部")]).json()["items"][1]
+
+    logged = add_film(900)
+    assert client.get(f"/api/lists/{list_id}").json()["items"] == [review(other), review(logged, "沒寫的那部")]
+
+    # Deleted again: back to the title as it was put on the list.
+    db("UPDATE reviews SET is_deleted = TRUE WHERE id = %s", (logged,))
+    assert client.get(f"/api/lists/{list_id}").json()["items"][1] == unlogged
+    db("UPDATE reviews SET is_deleted = FALSE WHERE id = %s", (logged,))
+
+    # The editor saves what it was shown, and the title becomes an ordinary item.
+    shown = client.get(f"/api/lists/{list_id}", headers=admin_headers).json()["items"]
+    assert save_titles(list_id, shown).json()["items"] == [review(other), review(logged, "沒寫的那部")]
+    assert titles_stored(db) == []
+    assert stored(db) == [(list_id, other, ""), (list_id, logged, "沒寫的那部")]
+
+
+def test_a_title_already_logged_is_saved_as_its_review(add_film, save_titles, new_list, fake_tmdb, db):
+    logged = add_film(900)
+    list_id = new_list()
+    response = save_titles(list_id, [title(900, "first"), review(logged, "second")])
+    assert response.json()["items"] == [review(logged, "first")]
+    assert stored(db) == [(list_id, logged, "first")]
+    assert titles_stored(db) == []
+
+
+def test_a_series_title_is_not_the_film_with_the_same_tmdb_id(client, add_film, save_titles, new_list, fake_tmdb):
+    list_id = new_list()
+    assert save_titles(list_id, [title(900, media_type="tv")]).status_code == 200
+    add_film(900)  # the film, not the series
+    assert client.get(f"/api/lists/{list_id}").json()["items"][0]["film"]["media_type"] == "tv"
+
+
+def test_a_review_is_shown_once_when_a_logged_title_is_also_listed(client, add_film, new_list, db):
+    logged = add_film(900)
+    list_id = new_list()
+    db("INSERT INTO list_items (list_id, review_id, position, note) VALUES (%s, %s, 2, 'later')", (list_id, logged))
+    db(
+        "INSERT INTO list_titles (list_id, tmdb_id, media_type, title, position, note) "
+        "VALUES (%s, 900, 'movie', 'New Film', 0, 'earlier')",
+        (list_id,),
+    )
+    assert client.get(f"/api/lists/{list_id}").json()["items"] == [review(logged, "earlier")]
+
+
+def test_a_page_that_does_not_show_titles_cannot_drop_them(add_film, save, save_titles, new_list, fake_tmdb, db):
+    review_id = add_film(1)
+    list_id = new_list()
+    save_titles(list_id, [title(900), review(review_id)])
+    # An older page saves reviews only, without with_titles.
+    assert save(list_id, "A list", "", items_of((review_id, ""))).status_code == 409
+    assert titles_stored(db) == [(list_id, 900, "movie", 0, "")]
+    assert stored(db) == [(list_id, review_id, "")]
+
+
+@pytest.mark.parametrize("items", [
+    [{"review_id": 1, "tmdb_id": 900, "media_type": "movie"}],
+    [{"note": "neither"}],
+    [{"tmdb_id": 900}],
+    [{"review_id": 1, "media_type": "movie"}],
+    [{"tmdb_id": 900, "media_type": "film"}],
+    [title(900), title(900, "again")],
+])
+def test_an_item_is_one_review_or_one_title(add_film, save_titles, new_list, fake_tmdb, db, items):
+    add_film(1)
+    list_id = new_list()
+    assert save_titles(list_id, items).status_code == 422
+    assert titles_stored(db) == []
+
+
+def test_the_same_tmdb_id_as_a_film_and_as_a_series_are_two_titles(save_titles, new_list, fake_tmdb, db):
+    list_id = new_list()
+    assert save_titles(list_id, [title(900), title(900, media_type="tv")]).status_code == 200
+    assert titles_stored(db) == [(list_id, 900, "movie", 0, ""), (list_id, 900, "tv", 1, "")]

@@ -92,8 +92,9 @@ def _entry(row: tuple) -> dict:
     }
 
 
-def _catalogue_fields(movie_data: dict[str, Any]) -> dict[str, Any]:
-    """The columns filled from TMDB; all empty when ``movie_data`` is."""
+def catalogue_fields(movie_data: dict[str, Any]) -> dict[str, Any]:
+    """The columns filled from TMDB; all empty when ``movie_data`` is.
+    A title put on a list that is not logged keeps the same (routers/lists.py)."""
     year = (movie_data.get("release_date") or "")[:4]
     directors = movie_data.get("directors")
     return {
@@ -170,7 +171,7 @@ async def add_to_watchlist(body: WatchlistCreate, _admin: str = Depends(verify_a
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Could not read this title from TMDB") from exc
     fields = {
-        **_catalogue_fields(movie_data),
+        **catalogue_fields(movie_data),
         "tmdb_id": body.tmdb_id,
         "media_type": body.media_type,
         "note": body.note or None,
@@ -273,7 +274,7 @@ async def adoption_fields(suggestion_id: int) -> dict | None:
         )
     except Exception:  # noqa: BLE001 - best effort by design
         movie_data = {}
-    fields = _catalogue_fields(movie_data)
+    fields = catalogue_fields(movie_data)
     return {
         **fields,
         "tmdb_id": target["tmdb_id"],

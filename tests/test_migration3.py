@@ -54,7 +54,7 @@ def test_init_db_bounds_lock_waits_and_tolerates_a_concurrent_start(monkeypatch)
 
 
 def test_migrations_are_ordered_and_migration_3_only_adds():
-    assert [version for version, _ in database.MIGRATIONS] == [1, 2, 3, 4, 5]
+    assert [version for version, _ in database.MIGRATIONS] == [1, 2, 3, 4, 5, 6]
     statements = [s.strip() for s in database.MIGRATIONS[2][1].split(";") if s.strip()]
     for statement in statements:
         first_line = " ".join(statement.split())
@@ -82,7 +82,7 @@ def test_schema_after_migration_3(db, app_db):
     assert reviews["color_override"] == ("text", None)
     assert reviews["preview"] == ("jsonb", None)
     assert set(drafts) == {"key", "payload", "updated_at"}
-    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,), (5,)]
+    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,), (5,), (6,)]
     watch = columns("watch_history")
     for name in ("season_number", "episode_from", "episode_to"):
         assert watch[name] == ("integer", None)
@@ -121,6 +121,21 @@ def test_migration_5_only_adds_and_can_run_again(db, app_db):
     # recorded runs them again; nothing is lost and nothing fails.
     db("DELETE FROM schema_migrations WHERE version = 5")
     database.init_db()
-    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,), (5,)]
+    assert db("SELECT version FROM schema_migrations ORDER BY version") == [(1,), (2,), (3,), (4,), (5,), (6,)]
     assert db("SELECT title FROM watchlist") == [("kept",)]
     assert db("SELECT title, public_credit FROM suggestions") == [("from an older release", False)]
+
+
+def test_migration_6_only_adds_list_titles_and_can_run_again(db, app_db):
+    statements = [" ".join(s.split()) for s in database.MIGRATIONS[5][1].split(";") if s.strip()]
+    assert [statement.split("(")[0].strip() for statement in statements] == ["CREATE TABLE IF NOT EXISTS list_titles"]
+
+    list_id = db("INSERT INTO lists (title, sort_order) VALUES ('kept', 1) RETURNING id")[0][0]
+    db("INSERT INTO list_titles (list_id, tmdb_id, media_type, title, position) VALUES (%s, 694, 'movie', 'The Shining', 0)", (list_id,))
+    db("DELETE FROM schema_migrations WHERE version = 6")
+    database.init_db()
+    assert db("SELECT version FROM schema_migrations ORDER BY version")[-1] == (6,)
+    assert db("SELECT tmdb_id, title, directors, genres, note FROM list_titles") == [(694, "The Shining", [], [], "")]
+    # A list's titles go with it.
+    db("DELETE FROM lists WHERE id = %s", (list_id,))
+    assert db("SELECT COUNT(*) FROM list_titles") == [(0,)]

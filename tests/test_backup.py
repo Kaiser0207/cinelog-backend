@@ -14,7 +14,7 @@ import database
 import main
 from conftest import run_sql
 from scripts import restore_export
-from services import backup
+from services import backup, poster_colors
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTENT_TABLES = {
@@ -30,6 +30,7 @@ CONTENT_TABLES = {
     "watchlist",
     "lists",
     "list_items",
+    "list_titles",
     "schema_migrations",
 }
 REVIEW_TEXT = "第一幕很慢，但結尾值得 🎬✨\n「引號」與 'quotes' \\ 反斜線"
@@ -156,6 +157,7 @@ def test_export_envelope_and_table_selection(app_db, client, admin_headers):
         "watchlist": 0,
         "lists": 0,
         "list_items": 0,
+        "list_titles": 0,
         "schema_migrations": len(database.MIGRATIONS),
     }
 
@@ -637,3 +639,28 @@ def test_scheduled_export_is_rate_limited(client, monkeypatch):
     codes = [client.get("/api/admin/export/scheduled", headers={"X-Backup-Token": "nope" * 10}).status_code for _ in range(8)]
     assert codes[:6] == [403] * 6
     assert codes[6:] == [429, 429]
+
+
+def test_round_trip_keeps_titles_on_lists(app_db, make_database, client, admin_headers, monkeypatch):
+    colours = {"v": 1, "body": [235, 51, 45], "foot": [136, 30, 26]}
+    run_sql(app_db, "INSERT INTO lists (id, title, description, sort_order) VALUES (3, '看過沒寫', '', 1)")
+    run_sql(
+        app_db,
+        "INSERT INTO list_titles (list_id, tmdb_id, media_type, title, title_zh, poster_path, release_year, "
+        "directors, genres, poster_colors, position, note) VALUES "
+        "(3, 694, 'movie', 'The Shining', '鬼店', '/s.jpg', 1980, %s, %s, %s, 0, '雪地那段 ❄️')",
+        (json.dumps(["Stanley Kubrick"]), json.dumps(["恐怖", "驚悚"]), json.dumps(colours)),
+    )
+    first = export(client, admin_headers).json()
+    assert first["tables"]["list_titles"]["count"] == 1
+
+    target = make_database()
+    assert all(result.ok for result in restore_export.restore(first, target))
+    use_database(monkeypatch, target)
+    assert export(client, admin_headers).json()["tables"] == first["tables"]
+    [item] = client.get("/api/lists/3").json()["items"]
+    assert item["note"] == "雪地那段 ❄️"
+    assert (item["film"]["title_zh"], item["film"]["directors"], item["film"]["genres"]) == (
+        "鬼店", ["Stanley Kubrick"], ["恐怖", "驚悚"],
+    )
+    assert item["film"]["colors"] == poster_colors.colors_for(colours)

@@ -388,7 +388,7 @@ class WatchlistNoteUpdate(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Lists (named, ordered picks from the library)
+# Lists (named, ordered picks: reviews, and titles that are not logged)
 # ---------------------------------------------------------------------------
 
 # Lengths are checked after the surrounding whitespace is removed.
@@ -403,8 +403,20 @@ class ListCreate(BaseModel):
 
 
 class ListItemIn(BaseModel):
-    review_id: int = Field(gt=0)
+    """One place on a list: a review from the library (``review_id``), or a
+    title that is not logged (``tmdb_id`` with its ``media_type``)."""
+    review_id: Optional[int] = Field(None, gt=0)
+    tmdb_id: Optional[int] = Field(None, gt=0)
+    media_type: Optional[Literal["movie", "tv"]] = None
     note: ListItemNote = ""
+
+    @model_validator(mode="after")
+    def _check_kind(self):
+        if (self.review_id is None) == (self.tmdb_id is None):
+            raise ValueError("an item is a review_id or a tmdb_id, not both and not neither")
+        if (self.tmdb_id is None) != (self.media_type is None):
+            raise ValueError("a title needs its media_type, and only a title has one")
+        return self
 
 
 class ListOrder(BaseModel):
@@ -427,12 +439,19 @@ class ListReplace(BaseModel):
     title: ListTitle
     description: ListDescription
     items: list[ListItemIn] = Field(max_length=200)
+    # Sent by an editor that shows titles which are not logged. One that does
+    # not know them would leave them out of what it sends, so a list holding
+    # any refuses its save rather than drop them.
+    with_titles: bool = False
 
     @model_validator(mode="after")
-    def _check_unique_reviews(self):
-        ids = [item.review_id for item in self.items]
+    def _check_unique_items(self):
+        ids = [item.review_id for item in self.items if item.review_id is not None]
         if len(ids) != len(set(ids)):
             raise ValueError("a review can appear in a list only once")
+        titles = [(item.tmdb_id, item.media_type) for item in self.items if item.tmdb_id is not None]
+        if len(titles) != len(set(titles)):
+            raise ValueError("a title can appear in a list only once")
         return self
 
 
