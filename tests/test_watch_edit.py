@@ -92,7 +92,8 @@ def test_a_run_with_a_gap_stays_its_own_record(client, admin_headers, fake_tmdb,
 def test_a_record_without_episodes_can_gain_them_or_just_move(client, admin_headers, fake_tmdb, add_film, db):
     review_id = add_film(950, "A Series", media_type="tv", watched=["2026-12-10", "2026-12-16"])
     ids = watch_ids(client, review_id)
-    first, second = ids[("2026-12-10", None, None)], ids[("2026-12-16", None, None)]
+    first = ids[("2026-12-10", None, None)]
+    assert ("2026-12-16", None, None) in ids
 
     assert client.put(
         f"/api/reviews/{review_id}/watch/{first}", json={"watched_date": "2026-12-11"}, headers=admin_headers,

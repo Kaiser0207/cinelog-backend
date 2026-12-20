@@ -5,7 +5,6 @@ import httpx
 import pytest
 
 from routers import music
-from services import itunes
 
 OLD_URL = "https://audio-ssl.itunes.apple.com/itunes-assets/old/preview.m4a"
 NEW_URL = "https://audio-ssl.itunes.apple.com/itunes-assets/new/preview.m4a"
@@ -21,23 +20,6 @@ def track(track_id, url, **extra):
         "previewUrl": url, "trackViewUrl": f"https://music.apple.com/tw/album/ost/1?i={track_id}",
         "artworkUrl100": "https://is1-ssl.mzstatic.com/a/100x100bb.jpg", "trackTimeMillis": 123000, **extra,
     }
-
-
-@pytest.fixture
-def apple(monkeypatch):
-    """Route the iTunes client to a handler the test supplies."""
-    state = {"handler": lambda request: httpx.Response(500), "requests": []}
-    real_client = httpx.AsyncClient
-
-    def client(**kwargs):
-        def handle(request):
-            state["requests"].append(request)
-            return state["handler"](request)
-
-        return real_client(transport=httpx.MockTransport(handle), **kwargs)
-
-    monkeypatch.setattr(itunes.httpx, "AsyncClient", client)
-    return state
 
 
 def test_preview_search_merges_storefronts_without_duplicates(client, admin_headers, apple):

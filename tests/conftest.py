@@ -11,6 +11,7 @@ import json
 import os
 import uuid
 
+import httpx
 import psycopg2
 import pytest
 from fastapi.testclient import TestClient
@@ -22,7 +23,7 @@ import database
 import main
 import ratelimit
 from routers import auth, share
-from services import library_cache, poster_colors, poster_store
+from services import itunes, library_cache, poster_colors, poster_store
 from services import tmdb as tmdb_service
 
 
@@ -180,6 +181,23 @@ def poster_bytes(left=(200, 30, 40), right=(20, 60, 180)) -> bytes:
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
+
+
+@pytest.fixture
+def apple(monkeypatch):
+    """Route the iTunes client to a handler the test supplies."""
+    state = {"handler": lambda request: httpx.Response(500), "requests": []}
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs):
+        def handle(request):
+            state["requests"].append(request)
+            return state["handler"](request)
+
+        return real_client(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(itunes.httpx, "AsyncClient", client)
+    return state
 
 
 @pytest.fixture

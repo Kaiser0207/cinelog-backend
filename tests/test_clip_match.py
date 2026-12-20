@@ -3,9 +3,8 @@ import httpx
 import pytest
 
 from routers import admin
-from services import itunes
 from services.itunes import confident_match
-from tests.test_music import apple, track  # noqa: F401 - `apple` is a fixture
+from tests.test_music import track
 
 
 def clip(clip_id, name, album, artist="Composer"):
